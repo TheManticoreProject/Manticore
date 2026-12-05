@@ -58,8 +58,14 @@ type gssSASLCipher struct {
 func (c *gssSASLCipher) wrap(plaintext []byte) ([]byte, error) { return c.ctx.Wrap(plaintext, c.seal) }
 
 func (c *gssSASLCipher) unwrap(buffer []byte) ([]byte, error) {
-	pt, _, err := c.ctx.Unwrap(buffer)
-	return pt, err
+	plaintext, sealed, err := c.ctx.Unwrap(buffer)
+	if err != nil {
+		return nil, err
+	}
+	if c.seal && !sealed {
+		return nil, fmt.Errorf("ldap gssapi: received an unsealed message on a sealed SASL connection")
+	}
+	return plaintext, nil
 }
 
 func (c *gssSASLCipher) maxSend() int { return c.max }
