@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -218,8 +219,8 @@ func (c *Client) CloseFile(fid FID) error {
 }
 
 // ReadFile reads up to maxLen bytes starting at offset from the file referenced by
-// fid. It issues as many ReadAndx requests as required, stopping at maxLen, at the
-// first short read (end of file), or at a named-pipe message longer than the read
+// fid. It issues as many ReadAndx requests as required, stopping at maxLen, at
+// end of file, or at a named-pipe message longer than the read
 // (STATUS_BUFFER_OVERFLOW), whose first part it returns without an error.
 //
 // Wire: ReadAndxRequest / ReadAndxResponse.
@@ -230,13 +231,24 @@ func (c *Client) ReadFile(fid FID, offset uint64, maxLen uint32) ([]byte, error)
 
 	// Bound each read by what the server will accept in a single response. Leave room
 	// for the SMB header and the ReadAndx parameter/data framing.
-	chunkSize := uint32(0xFF00)
-	if c.Connection.Server != nil && c.Connection.Server.MaxBufferSize > 0 {
-		if budget := c.Connection.Server.MaxBufferSize; budget < chunkSize+512 {
+	regularChunkSize := uint32(0xFF00)
+	server := c.Connection.Server
+	if server != nil && server.MaxBufferSize > 0 {
+		if budget := server.MaxBufferSize; budget < regularChunkSize+512 {
 			if budget <= 512 {
 				return nil, fmt.Errorf("negotiated MaxBufferSize (%d) too small to read", budget)
 			}
-			chunkSize = budget - 512
+			regularChunkSize = budget - 512
+		}
+	}
+	chunkSize := regularChunkSize
+	if server != nil && server.Capabilities&capabilities.CAP_LARGE_READX != 0 && !c.Connection.IsSigningActive {
+		// Session setup echoes the advertised capability. Limit oversized reads
+		// to disk trees so pipe reads keep their message and timeout semantics.
+		tree, _ := c.Connection.TreeConnectTable[c.Session.TreeID].(*commands.TreeConnectAndxResponse)
+		if tree != nil && bytes.HasPrefix(tree.Service, []byte("A:\x00")) {
+			// Use the 60 KiB buffer documented in MS-CIFS Appendix A, note 92.
+			chunkSize = max(chunkSize, 0xF000-512)
 		}
 	}
 
@@ -304,10 +316,13 @@ func (c *Client) ReadFile(fid FID, offset uint64, maxLen uint32) ([]byte, error)
 
 		result = append(result, raw[dataOff:dataOff+dataLen]...)
 
-		// A short read means we have reached the end of the file. A pipe message
-		// longer than the read also ends it; the caller reads the rest.
 		if uint32(dataLen) < want || overflow {
-			break
+			if overflow || uint32(dataLen) < regularChunkSize {
+				break
+			}
+			// A peer can cap an oversized disk read below the requested length.
+			// Continue with the ordinary budget before treating a short read as EOF.
+			chunkSize = regularChunkSize
 		}
 	}
 
