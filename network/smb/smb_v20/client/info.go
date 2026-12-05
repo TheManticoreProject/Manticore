@@ -23,7 +23,7 @@ func (c *Client) QueryInfo(fileId types.SMB2_FILEID, infoType, fileInfoClass uin
 	req.InfoType = types.UCHAR(infoType)
 	req.FileInfoClass = types.UCHAR(fileInfoClass)
 	req.AdditionalInformation = types.ULONG(additionalInformation)
-	req.OutputBufferLength = types.ULONG(c.maxPayloadForRequest(c.Connection.Server.MaxTransactSize))
+	req.OutputBufferLength = types.ULONG(queryInfoOutputLength(infoType, fileInfoClass, c.maxPayloadForRequest(c.Connection.Server.MaxTransactSize)))
 	req.FileId = fileId
 
 	response, err := c.sendReceive(c.newRequest(req), "QueryInfo")
@@ -38,6 +38,25 @@ func (c *Client) QueryInfo(fileId types.SMB2_FILEID, infoType, fileInfoClass uin
 		return nil, fmt.Errorf("unexpected query info response command: %T", response.Command)
 	}
 	return resp.OutputBuffer, nil
+}
+
+// Size fixed file information replies to their wire structures so a metadata
+// query consumes only one credit. Other information classes keep the available
+// limit to accommodate variable-length data.
+func queryInfoOutputLength(infoType, fileInfoClass uint8, limit uint32) uint32 {
+	if infoType != commands.SMB2_0_INFO_FILE {
+		return limit
+	}
+	switch infoclass.FileInformationClass(fileInfoClass) {
+	case infoclass.FileBasicInformation:
+		return min(limit, filesystem.FileBasicInformationSize)
+	case infoclass.FileStandardInformation:
+		return min(limit, filesystem.FileStandardInformationSize)
+	case infoclass.FileNetworkOpenInformation:
+		return min(limit, filesystem.FileNetworkOpenInformationSize)
+	default:
+		return limit
+	}
 }
 
 // SetInfo issues an SMB2 SET_INFO on fileId, sending buffer as the information to
