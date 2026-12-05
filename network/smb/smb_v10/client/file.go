@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
 
@@ -168,7 +169,14 @@ func (c *Client) OpenFileWithAttributes(path string, desiredAccess, shareAccess,
 	}
 
 	if response.Header.Status != 0x00000000 {
-		return 0, fmt.Errorf("NtCreateAndx failed: 0x%08x", response.Header.Status)
+		detail := fmt.Sprintf("NtCreateAndx failed: 0x%08x", response.Header.Status)
+		if !response.Header.Flags2.IsNTStatusErrorCodes() {
+			return 0, errors.New(detail)
+		}
+		return 0, &nt_status.StatusError{
+			Code:    nt_status.NT_STATUS(response.Header.Status),
+			Message: detail,
+		}
 	}
 
 	createResponse, ok := response.Command.(*commands.NtCreateAndxResponse)

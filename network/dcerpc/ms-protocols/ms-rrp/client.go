@@ -23,11 +23,13 @@ package ms_rrp
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	winreg "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/338cd001-2244-31f1-aaaa-900038001003/1.0"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/msproto"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
 	dcerpcclient "github.com/TheManticoreProject/Manticore/network/dcerpc/v5/client"
+	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 	msrrp "github.com/TheManticoreProject/Manticore/windows/protocols/ms-rrp"
 )
 
@@ -76,6 +78,13 @@ func (r *RemoteRegistry) Connect() error {
 		return nil
 	}
 	rpc, closeRPC, err := r.binder.Bind(winreg.SyntaxID())
+	var status interface{ NTStatus() nt_status.NT_STATUS }
+	if errors.As(err, &status) && status.NTStatus() == nt_status.NT_STATUS_PIPE_NOT_AVAILABLE {
+		// The first open can trigger Remote Registry while the pipe is
+		// unavailable. Give the service one chance to publish its endpoint.
+		time.Sleep(time.Second)
+		rpc, closeRPC, err = r.binder.Bind(winreg.SyntaxID())
+	}
 	if err != nil {
 		return fmt.Errorf("ms_rrp: connect winreg: %w", err)
 	}
