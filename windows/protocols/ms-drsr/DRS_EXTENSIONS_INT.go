@@ -96,19 +96,18 @@ func NTDSAPIClientGUID() UUID {
 // sends at bind. The flags ask the server for the message versions IDL_DRSGetNCChanges
 // needs and assert support for on-wire secret encryption:
 //
-//   - GETCHGREQ_V8 + RESTORE_USN_OPTIMIZATION — issue V8 change requests ([MS-DRSR] 4.1.3.2)
+//   - GETCHGREQ_V8 — issue V8 change requests ([MS-DRSR] 4.1.3.2)
 //   - GETCHGREPLY_V6 — receive the V6 reply DCSync parses ([MS-DRSR] 4.1.3.1)
 //   - STRONG_ENCRYPTION — required for the DC to send secrets over the wire
-//   - GETCHGREQ_V6, NONDOMAIN_NCS — match the widely-deployed impacket client set
+//   - NONDOMAIN_NCS — support application naming contexts
 //
-// dwExtCaps is set to all-ones (impacket's choice) to assert every extended capability.
-// SiteObjGuid/ConfigObjGUID/Pid/dwReplEpoch stay zero, as a non-DC client has none.
+// RESTORE_USN_OPTIMIZATION and GETCHGREQ_V6 are unused by released peers.
+// dwExtCaps stays zero for non-DC clients ([MS-DRSR] 5.39).
 func DefaultClientExtensions() *DRS_EXTENSIONS_INT {
 	return &DRS_EXTENSIONS_INT{
 		Cb: extIntFieldsSize,
 		DwFlags: DRS_EXT_GETCHGREQ_V6 | DRS_EXT_GETCHGREPLY_V6 | DRS_EXT_GETCHGREQ_V8 |
 			DRS_EXT_RESTORE_USN_OPTIMIZATION | DRS_EXT_STRONG_ENCRYPTION | DRS_EXT_NONDOMAIN_NCS,
-		DwExtCaps: 0xFFFFFFFF,
 	}
 }
 
