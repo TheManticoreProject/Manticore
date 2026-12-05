@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/logger"
+	"github.com/TheManticoreProject/Manticore/network/smb/common/dfs"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
@@ -381,10 +382,10 @@ func (c *Connection) ioctl(r *request, resp *response) nt_status.NT_STATUS {
 	case filesystem.FSCTL_VALIDATE_NEGOTIATE_INFO:
 	case filesystem.FSCTL_PIPE_TRANSCEIVE:
 		return c.transceivePipe(r, req, resp)
-	case filesystem.FSCTL_DFS_GET_REFERRALS:
-		return c.dfsReferralStatus(req.Input, false)
-	case filesystem.FSCTL_DFS_GET_REFERRALS_EX:
-		return c.dfsReferralStatus(req.Input, true)
+	case filesystem.FSCTL_DFS_GET_REFERRALS, filesystem.FSCTL_DFS_GET_REFERRALS_EX:
+		config := c.server.config
+		return dfs.EmptyNamespaceStatus(req.Input, req.CtlCode == filesystem.FSCTL_DFS_GET_REFERRALS_EX,
+			config.DomainName, config.DNSDomainName)
 	default:
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}

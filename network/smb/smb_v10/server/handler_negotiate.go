@@ -136,6 +136,8 @@ func handleNegotiate(conn *Connection, w ResponseWriter, req *message.Message) n
 	response.MaxRawSize = types.ULONG(defaultMaxRawSize)
 	response.Capabilities = serverCapabilities
 	if ipc := conn.Server.Share("IPC$"); ipc != nil && ipc.Type == ShareTypeNamedPipe {
+		// DFS referral requests are served on the IPC$ tree.
+		response.Capabilities |= capabilities.CAP_DFS
 		// Only a pipe handler that serves DCE/RPC can advertise remote APIs.
 		if rpc, ok := ipc.Pipes.(interface{ SupportsRemoteRPCAPIs() bool }); ok && rpc.SupportsRemoteRPCAPIs() {
 			response.Capabilities |= capabilities.CAP_RPC_REMOTE_APIS
