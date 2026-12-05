@@ -60,11 +60,9 @@ func (ctx *AuthContext) VerifyServerMechListMIC(finalToken []byte) error {
 
 	resp, err := parseFinalNegTokenResp(finalToken)
 	if err != nil {
-		// A final token this client cannot parse is not evidence of tampering;
-		// the exchange has already completed at the SMB layer.
-		return nil
+		return fmt.Errorf("spnego: cannot decode the completion token for mechListMIC verification: %w", err)
 	}
-	if len(resp.MechListMIC) == 0 {
+	if resp.MechListMIC == nil {
 		return nil
 	}
 	if len(resp.MechListMIC) != security.SignatureSize {

@@ -177,11 +177,13 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 	// 3.2.5.3.1 both cases disable signing and encryption: the session key is
 	// meaningless. Anonymity is known from this client's own AUTHENTICATE as well
 	// as from the server's IS_NULL flag, which Samba never sets.
-	resp2Cmd, _ := resp2.Command.(*commands.SessionSetupResponse)
-	if resp2Cmd != nil {
-		session.IsGuest = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_GUEST != 0
-		session.IsNull = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_NULL != 0
+	resp2Cmd, ok := resp2.Command.(*commands.SessionSetupResponse)
+	if !ok {
+		c.Session = nil
+		return fmt.Errorf("unexpected SESSION_SETUP response command: %T", resp2.Command)
 	}
+	session.IsGuest = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_GUEST != 0
+	session.IsNull = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_NULL != 0
 	session.IsAnonymous = authCtx.IsAnonymous()
 
 	if session.IsGuest || session.IsNull || session.IsAnonymous {
@@ -189,6 +191,11 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 		session.SigningKey = session.SessionKey
 		session.SigningActive = false
 	} else {
+		if err := authCtx.VerifyServerMechListMIC(resp2Cmd.SecurityBuffer); err != nil {
+			c.Session = nil
+			return fmt.Errorf("session setup: %w", err)
+		}
+
 		// SMB 3.x: fold the (unsigned) AUTHENTICATE request into the pre-auth hash —
 		// the final SUCCESS response is excluded — then derive the key hierarchy and
 		// verify the server's signature over that response.
@@ -203,8 +210,7 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 				return fmt.Errorf("session setup: SMB3 signature of final SESSION_SETUP response did not verify (derived signing key mismatch)")
 			}
 
-			if resp2Cmd != nil &&
-				resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0 {
+			if resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0 {
 				session.EncryptData = true
 			}
 		}
