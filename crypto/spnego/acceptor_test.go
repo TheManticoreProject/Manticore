@@ -379,13 +379,17 @@ func TestAcceptorRejectsStrippedMIC(t *testing.T) {
 }
 
 // TestAcceptorKeyExchange asserts the acceptor unseals a client-chosen session key
-// when NTLMSSP_NEGOTIATE_KEY_EXCH was negotiated. A Windows client requests key
-// exchange, so this is the path that matters in the field even though the
-// initiator in this repository does not use it.
+// when NTLMSSP_NEGOTIATE_KEY_EXCH was negotiated.
 func TestAcceptorKeyExchange(t *testing.T) {
 	ctx := NewAcceptContext("LAB", challenge.TargetTypeDomain, serverTargetInfo(t, nil))
 	ctx.CredentialLookup = lookupFor(testDomain, testUsername, testPassword, nil)
 	runExchange(t, ctx)
+
+	// Use a bare AUTHENTICATE so the test can substitute a key without also
+	// regenerating a SPNEGO MIC under that key.
+	if err := ctx.AcceptAuthenticateToken(ctx.AuthenticateMessageBytes); err != nil {
+		t.Fatal(err)
+	}
 
 	// Recompute the KeyExchangeKey the way the acceptor will, then seal a chosen
 	// session key under it exactly as a client does.
