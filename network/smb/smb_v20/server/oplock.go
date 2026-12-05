@@ -44,16 +44,16 @@ func newOplockTable() *oplockTable {
 
 // grant answers a CREATE's oplock or lease request, returning the level and the
 // create contexts that carry it.
-func (t *oplockTable) grant(c *Connection, open *Open, req *commands.CreateRequest) (uint8, []byte) {
-	if open.isDir || req.RequestedOplockLevel == commands.SMB2_OPLOCK_LEVEL_NONE {
+func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, requestContexts []createcontext.CreateContext) (uint8, []createcontext.CreateContext) {
+	if open.isDir || requestedLevel == commands.SMB2_OPLOCK_LEVEL_NONE {
 		return commands.SMB2_OPLOCK_LEVEL_NONE, nil
 	}
 
 	g := &oplockGrant{conn: c, session: open.session, fileID: open.fileID()}
 	level := uint8(commands.SMB2_OPLOCK_LEVEL_II)
-	var contexts []byte
-	if req.RequestedOplockLevel == commands.SMB2_OPLOCK_LEVEL_LEASE {
-		lease, ok := requestedLease(c.dialect, req.CreateContexts)
+	var contexts []createcontext.CreateContext
+	if requestedLevel == commands.SMB2_OPLOCK_LEVEL_LEASE {
+		lease, ok := requestedLease(c.dialect, requestContexts)
 		if !ok {
 			return commands.SMB2_OPLOCK_LEVEL_NONE, nil
 		}
@@ -62,7 +62,7 @@ func (t *oplockTable) grant(c *Connection, open *Open, req *commands.CreateReque
 		if lease.v2 {
 			answer = createcontext.MarshalLeaseV2(lease.LeaseKey, createcontext.SMB2_LEASE_READ_CACHING, lease.ParentLeaseKey, g.epoch)
 		}
-		contexts, _ = createcontext.Marshal([]createcontext.CreateContext{answer})
+		contexts = []createcontext.CreateContext{answer}
 		level = commands.SMB2_OPLOCK_LEVEL_LEASE
 	}
 
@@ -84,12 +84,8 @@ type leaseRequest struct {
 
 // requestedLease finds a lease request asking for read caching. Leases need 2.1,
 // and the version 2 form needs 3.x.
-func requestedLease(dialect dialects.Dialect, raw []byte) (leaseRequest, bool) {
+func requestedLease(dialect dialects.Dialect, contexts []createcontext.CreateContext) (leaseRequest, bool) {
 	if dialectRank[dialect] < dialectRank[dialects.SMB2_DIALECT_2_1_0] {
-		return leaseRequest{}, false
-	}
-	contexts, err := createcontext.Parse(raw)
-	if err != nil {
 		return leaseRequest{}, false
 	}
 	for _, ctx := range contexts {

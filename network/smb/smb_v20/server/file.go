@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/common/dfs"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/createcontext"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
@@ -140,7 +142,7 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		c.server.shareModes.release(open)
 		return smb1.StatusForFSError(err)
 	}
-	attr, err := share.FS.Stat(path)
+	attr, err := file.Stat()
 	if err != nil {
 		file.Close()
 		c.server.shareModes.release(open)
@@ -164,7 +166,9 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		c.server.oplocks.breakOthers(open)
 	}
 	answer := commands.NewCreateResponse()
-	answer.OplockLevel, answer.CreateContexts = c.server.oplocks.grant(c, open, req)
+	requestContexts, _ := createcontext.Parse(req.CreateContexts)
+	oplock, responseContexts := c.server.oplocks.grant(c, open, req.RequestedOplockLevel, requestContexts)
+	answer.OplockLevel = oplock
 	answer.CreateAction = fileOpened
 	switch {
 	case !existed:
@@ -174,12 +178,41 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	}
 	answer.CreationTime, answer.LastAccessTime = filetime(attr.Created), filetime(attr.Accessed)
 	answer.LastWriteTime, answer.ChangeTime = filetime(attr.Modified), filetime(attr.Changed)
+	if maximalAccess, ok := maximalAccessContext(requestContexts, share, attr, answer.ChangeTime); ok {
+		responseContexts = append(responseContexts, maximalAccess)
+	}
+	answer.CreateContexts, _ = createcontext.Marshal(responseContexts)
 	answer.AllocationSize, answer.EndOfFile = uint64(attr.AllocationSize), uint64(attr.Size)
 	answer.FileAttributes = attributesOf(attr)
 	answer.FileId = open.fileID()
 	resp.command = answer
 	logger.Debugf("SMB2 server: %s opened %q on %q", c.remote, path, share.Name)
 	return nt_status.NT_STATUS_SUCCESS
+}
+
+// maximalAccessContext answers MxAc for the open file (MS-SMB2 3.3.5.9.5).
+func maximalAccessContext(contexts []createcontext.CreateContext, share *Share, attr smb1.FileAttr, changeTime uint64) (createcontext.CreateContext, bool) {
+	for _, context := range contexts {
+		if !bytes.Equal(context.Name, createcontext.NameQueryMaximalAccess) {
+			continue
+		}
+		var access uint32
+		var status nt_status.NT_STATUS
+		if len(context.Data) == 8 && binary.LittleEndian.Uint64(context.Data) == changeTime {
+			status = nt_status.NT_STATUS_NONE_MAPPED
+		} else {
+			backend, supportsReadOnly := share.FS.(interface{ IsReadOnly() bool })
+			readOnly := share.ReadOnly || (supportsReadOnly && backend.IsReadOnly())
+			access, status = grantedAccess(maximumAllowed, readOnly)
+			if attr.ReadOnly && !attr.IsDir {
+				access &^= writeDataRights
+			}
+		}
+		data := binary.LittleEndian.AppendUint32(nil, uint32(status))
+		data = binary.LittleEndian.AppendUint32(data, access)
+		return createcontext.CreateContext{Name: createcontext.NameQueryMaximalAccess, Data: data}, true
+	}
+	return createcontext.CreateContext{}, false
 }
 
 // fileID is the SMB2_FILEID naming the open on the wire.
