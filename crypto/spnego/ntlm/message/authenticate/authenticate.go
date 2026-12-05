@@ -51,6 +51,10 @@ type AuthenticateMessage struct {
 	// Version (8 bytes): A VERSION structure (section 2.2.2.10) that SHOULD be populated only when the NTLMSSP_NEGOTIATE_VERSION flag is set in the NegotiateFlags field; otherwise, it MUST be set to all zero. This structure is used for debugging purposes only. In normal protocol messages, it is ignored and does not affect the NTLM message processing.
 	Version *version.Version
 
+	// IncludeZeroVersion reserves an eight-byte zero Version slot on the wire
+	// when NTLMSSP_NEGOTIATE_VERSION is clear.
+	IncludeZeroVersion bool
+
 	// MIC (16 bytes): The message integrity for the NTLM NEGOTIATE_MESSAGE, CHALLENGE_MESSAGE, and AUTHENTICATE_MESSAGE.
 	MIC [16]byte
 
@@ -505,13 +509,11 @@ func (msg *AuthenticateMessage) AnnouncesMIC() bool {
 // Marshal serializes the AuthenticateMessage into a byte slice
 func (msg *AuthenticateMessage) Marshal() ([]byte, error) {
 	// Offset, in bytes, from the start of the AUTHENTICATE_MESSAGE to the payload.
-	// After the 64-byte fixed header, the optional Version (8 bytes) is present only
-	// when NTLMSSP_NEGOTIATE_VERSION is set, and the optional MIC (16 bytes) only
-	// when a MIC is in use. The Windows client omits both when not in use; emitting
-	// spurious zero-filled Version/MIC fields is rejected by Windows Server 2016.
+	// The 64-byte fixed header is followed by the Version slot when a version is
+	// negotiated or the caller needs the zero-filled form, then the MIC when used.
 	hasVersion := msg.NegotiateFlags.HasFlag(flags.NTLMSSP_NEGOTIATE_VERSION)
 	offset := 64
-	if hasVersion {
+	if hasVersion || msg.IncludeZeroVersion {
 		offset += 8
 	}
 	if msg.NeedsMIC {
@@ -626,14 +628,15 @@ func (msg *AuthenticateMessage) Marshal() ([]byte, error) {
 	binary.LittleEndian.PutUint32(buf, uint32(msg.NegotiateFlags))
 	marshalledData = append(marshalledData, buf...)
 
-	// Write the Version field only when NTLMSSP_NEGOTIATE_VERSION is set; otherwise
-	// it is omitted entirely (not zero-filled).
+	// The version bytes are zero when the flag is clear.
 	if hasVersion {
 		byteStream, err := msg.Version.Marshal()
 		if err != nil {
 			return nil, err
 		}
 		marshalledData = append(marshalledData, byteStream...)
+	} else if msg.IncludeZeroVersion {
+		marshalledData = append(marshalledData, make([]byte, 8)...)
 	}
 
 	// Write the 16-byte MIC field only when a MIC is in use. When NeedsMIC is set,
