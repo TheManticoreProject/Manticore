@@ -6,6 +6,7 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
+	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 )
 
 // ntStatusEndOfFile (STATUS_END_OF_FILE) is returned by a READ when the requested
@@ -69,7 +70,10 @@ func (c *Client) createFile(path string, desiredAccess, shareAccess, createDispo
 		return fileId, 0, err
 	}
 	if status := statusFromResponse(response); status != 0x00000000 {
-		return fileId, 0, fmt.Errorf("create %q failed: %s", path, formatNTStatus(status))
+		return fileId, 0, &nt_status.StatusError{
+			Code:    nt_status.NT_STATUS(status),
+			Message: fmt.Sprintf("create %q failed: %s", path, formatNTStatus(status)),
+		}
 	}
 
 	createResponse, ok := response.Command.(*commands.CreateResponse)
