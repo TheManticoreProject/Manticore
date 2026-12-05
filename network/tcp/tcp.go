@@ -91,7 +91,7 @@ func (t *TCPTransport) Connect(ipaddr net.IP, port int) error {
 
 	conn, err := net.DialTimeout("tcp", address, t.timeout)
 	if err != nil {
-		return fmt.Errorf("failed to connect via TCP: %v", err)
+		return fmt.Errorf("failed to connect via TCP: %w", err)
 	}
 	t.conn = conn
 

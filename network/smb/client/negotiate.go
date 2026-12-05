@@ -1,6 +1,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"net"
 
@@ -30,8 +31,9 @@ func engineSupportsSMB2(v smb.SMBProtocolVersion) bool {
 	return false
 }
 
-// dialStrictOrder tries the preferred versions in order, reconnecting between
-// attempts, and returns the first the server accepts. All the SMB2 dialects of
+// dialStrictOrder tries the preferred versions in order and returns the first
+// the server accepts. Failed SMB negotiation can trigger a reconnect, while
+// a failed Direct TCP dial ends the attempt. All the SMB2 dialects of
 // the list resolve to a single engine attempt, made at the position of the first
 // one, whose NEGOTIATE offers exactly those dialects; within that set the server
 // selects its highest ([MS-SMB2] 3.3.5.4). The order between the SMB1 and SMB2
@@ -67,6 +69,10 @@ func dialStrictOrder(host string, ip net.IP, port int, opts Options, prefs []smb
 		attempted = true
 		if err == nil {
 			return c, nil
+		}
+		var dialErr *net.OpError
+		if opts.Transport != TransportNetBIOS && errors.As(err, &dialErr) && dialErr.Op == "dial" {
+			return nil, fmt.Errorf("failed to connect to %s: %w", host, err)
 		}
 		lastErr = err
 	}

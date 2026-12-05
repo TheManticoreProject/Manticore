@@ -76,7 +76,7 @@ func (c *Client) Connect(ipaddr net.IP, port int) error {
 
 	err := c.Transport.Connect(ipaddr, port)
 	if err != nil {
-		return fmt.Errorf("failed to connect to SMB server: %v", err)
+		return fmt.Errorf("failed to connect to SMB server: %w", err)
 	}
 
 	err = c.Negotiate()
