@@ -47,7 +47,7 @@ func handleSearch(conn *Connection, w ResponseWriter, req *message.Message) nt_s
 
 	entries, next, status := conn.preNTSearch(req,
 		decodeWireString(request.FileName.Buffer, req.Header.Flags2.IsUnicode()),
-		int(request.MaxCount),
+		int(request.MaxCount), request.SearchAttributes.GetAttributes(),
 		request.ResumeKeyPresent, request.ResumeKey)
 	if status != nt_status.NT_STATUS_SUCCESS {
 		return status
@@ -99,7 +99,7 @@ func handleFind(conn *Connection, w ResponseWriter, req *message.Message) nt_sta
 
 	entries, next, status := conn.preNTSearch(req,
 		decodeWireString(request.FileName.Buffer, req.Header.Flags2.IsUnicode()),
-		int(request.MaxCount), present, resumeKey)
+		int(request.MaxCount), request.SearchAttributes.GetAttributes(), present, resumeKey)
 	if status != nt_status.NT_STATUS_SUCCESS {
 		return status
 	}
@@ -129,7 +129,7 @@ func handleFindUnique(conn *Connection, w ResponseWriter, req *message.Message) 
 
 	entries, _, status := conn.preNTSearch(req,
 		decodeWireString(request.FileName.Buffer, req.Header.Flags2.IsUnicode()),
-		int(request.MaxCount), false, types.SMB_RESUME_KEY{})
+		int(request.MaxCount), request.SearchAttributes.GetAttributes(), false, types.SMB_RESUME_KEY{})
 	if status != nt_status.NT_STATUS_SUCCESS {
 		return status
 	}
@@ -173,6 +173,7 @@ func handleFindClose(conn *Connection, w ResponseWriter, req *message.Message) n
 //   - req: the request, for its TID and encoding
 //   - pattern: the search path and wildcard the client sent
 //   - maxCount: how many entries the client will take
+//   - searchAttributes: inclusive and exclusive attribute masks from the request
 //   - resuming: whether a resume key accompanied the request
 //   - resumeKey: that key
 //
@@ -182,6 +183,7 @@ func (c *Connection) preNTSearch(
 	req *message.Message,
 	pattern string,
 	maxCount int,
+	searchAttributes uint16,
 	resuming bool,
 	resumeKey types.SMB_RESUME_KEY,
 ) ([]types.SMB_DIRECTORY_INFORMATION, int, nt_status.NT_STATUS) {
@@ -249,6 +251,9 @@ func (c *Connection) preNTSearch(
 	for position < len(found) && len(entries) < maxCount {
 		attr := found[position].Attr
 		position++
+		if !matchesDirectorySearch(attr, searchAttributes) {
+			continue
+		}
 
 		// The entry's name field is a fixed 13 bytes: twelve for an 8.3 name and
 		// one for its terminator. A longer name cannot be carried, and this
