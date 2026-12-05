@@ -238,7 +238,7 @@ func (a *Association) Handle(request []byte) ([]byte, error) {
 		// A packet type this endpoint does not answer for. A fault is a reply the
 		// client can act on; silence would leave it waiting.
 		logger.Debugf("rpcserver: refusing packet type %s", header.PacketType)
-		return a.fault(header.CallID, 0, pdu.NCASProtoError)
+		return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
 	}
 }
 
@@ -267,7 +267,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		// [C706] defines no alter_context_nak PDU, so a malformed
 		// alter_context is a protocol error on a live association.
 		if altering {
-			return a.fault(header.CallID, 0, pdu.NCASProtoError)
+			return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
 		}
 		return a.bindNak(header.CallID, bindNakProtocolVersionNotSupported)
 	}
@@ -288,7 +288,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		if err != nil {
 			logger.Debugf("rpcserver: refusing an authenticated bind (%d bytes of verifier): %v", header.AuthLength, err)
 			if altering {
-				return a.fault(header.CallID, 0, pdu.NCASFaultAccessDenied)
+				return a.fault(header.CallID, 0, pdu.NCASFaultAccessDenied, false)
 			}
 			return a.bindNak(header.CallID, bindNakAuthenticationTypeNotRecognized)
 		}
@@ -305,7 +305,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 
 	if len(bind.ContextList) == 0 {
 		if altering {
-			return a.fault(header.CallID, 0, pdu.NCASProtoError)
+			return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
 		}
 		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
 	}
@@ -429,7 +429,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	incoming := &pdu.Request{}
 	if _, err := incoming.Unmarshal(request); err != nil {
 		logger.Debugf("rpcserver: a request PDU would not decode: %v", err)
-		return a.fault(header.CallID, 0, pdu.NCASProtoError)
+		return a.rejectRequest(header.CallID, 0, pdu.NCASProtoError)
 	}
 
 	// On an authenticated association every fragment must arrive after a
@@ -442,13 +442,13 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	if auth != nil {
 		if !auth.established {
 			logger.Debugf("rpcserver: a request on an association whose authentication did not complete")
-			return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
+			return a.rejectRequest(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
 		}
 		if auth.protectsMessages() {
 			stub, err := auth.unprotectRequest(request, header, incoming.ObjectUUID != nil)
 			if err != nil {
 				logger.Debugf("rpcserver: a protected request was refused: %v", err)
-				return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
+				return a.rejectRequest(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
 			}
 			incoming.Stub = stub
 		} else if header.AuthLength > 0 {
@@ -457,7 +457,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 			stub, err := auth.stripConnectVerifier(request, incoming.Stub)
 			if err != nil {
 				logger.Debugf("rpcserver: a connect-level verifier was refused: %v", err)
-				return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
+				return a.rejectRequest(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
 			}
 			incoming.Stub = stub
 		}
@@ -475,7 +475,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	if !header.PacketFlags.Has(pdu.PFCFirstFrag) || !header.PacketFlags.Has(pdu.PFCLastFrag) {
 		stub, complete, status := a.reassemble(header, incoming)
 		if status != pdu.NCASStatusOK {
-			return a.fault(header.CallID, incoming.ContextID, status)
+			return a.fault(header.CallID, incoming.ContextID, status, true)
 		}
 		if !complete {
 			return nil, nil
@@ -490,7 +490,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	if service == nil {
 		logger.Debugf("rpcserver: request on presentation context %d, which this association has not bound",
 			incoming.ContextID)
-		return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultContextMismatch)
+		return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultContextMismatch, true)
 	}
 
 	stub, err := service.Call(incoming.Opnum, incoming.Stub)
@@ -504,10 +504,22 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 		}
 		logger.Debugf("rpcserver: opnum %d failed (%v), answering %s",
 			incoming.Opnum, err, pdu.FaultStatus(status))
-		return a.fault(header.CallID, incoming.ContextID, status)
+		// An unknown opnum guarantees no routine was dispatched. Other
+		// service errors can arise after a routine received control.
+		return a.fault(header.CallID, incoming.ContextID, status, status == pdu.NCASOpRngError)
 	}
 
 	return a.response(header.CallID, incoming.ContextID, stub)
+}
+
+// rejectRequest ends a call before reassembly and reports that it did not run.
+func (a *Association) rejectRequest(callID uint32, contextID uint16, status uint32) ([]byte, error) {
+	a.mutex.Lock()
+	if a.partial != nil && a.partial.callID == callID {
+		a.partial = nil
+	}
+	a.mutex.Unlock()
+	return a.fault(callID, contextID, status, true)
 }
 
 // dropPartial abandons the request being reassembled, if any.
@@ -641,10 +653,15 @@ func (a *Association) response(callID uint32, contextID uint16, stub []byte) ([]
 	return out, nil
 }
 
-// fault frames a fault PDU.
-func (a *Association) fault(callID uint32, contextID uint16, status uint32) ([]byte, error) {
+// fault frames a fault PDU. Set didNotExecute only when the runtime can
+// guarantee the call never reached a server routine (C706, The fault PDU).
+func (a *Association) fault(callID uint32, contextID uint16, status uint32, didNotExecute bool) ([]byte, error) {
+	flags := pdu.PFCFirstFrag | pdu.PFCLastFrag
+	if didNotExecute {
+		flags |= pdu.PFCDidNotExecute
+	}
 	f := &pdu.Fault{
-		Header:    pdu.NewHeader(pdu.PacketTypeFault, pdu.PFCFirstFrag|pdu.PFCLastFrag, callID),
+		Header:    pdu.NewHeader(pdu.PacketTypeFault, flags, callID),
 		ContextID: contextID,
 		Status:    status,
 	}
