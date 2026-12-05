@@ -405,7 +405,8 @@ func (fs *LocalFileSystem) Link(existing, target string) error {
 
 // Stat describes a path.
 func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
-	info, err := fs.rootDir.Stat(rel(path))
+	relative := rel(path)
+	info, err := fs.rootDir.Stat(relative)
 	if err != nil {
 		return FileAttr{}, translate(err)
 	}
@@ -413,7 +414,9 @@ func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
 	if name == "" {
 		name = fs.label
 	}
-	return attrOf(name, info), nil
+	attr := attrOf(name, info)
+	attr.FileID = fs.fileID(relative, info, nil)
+	return attr, nil
 }
 
 // SetAttr applies the selected fields.
@@ -584,7 +587,9 @@ func (fs *LocalFileSystem) ReadDir(path, pattern string) ([]DirEntry, error) {
 		if err != nil {
 			continue
 		}
-		listed = append(listed, DirEntry{Attr: attrOf(entry.Name(), entryInfo)})
+		attr := attrOf(entry.Name(), entryInfo)
+		attr.FileID = fs.fileID(rel(joinPath(path, entry.Name())), entryInfo, nil)
+		listed = append(listed, DirEntry{Attr: attr})
 	}
 
 	sort.Slice(listed, func(i, j int) bool { return listed[i].Attr.Name < listed[j].Attr.Name })
@@ -689,7 +694,9 @@ func (f *localFile) Stat() (FileAttr, error) {
 		// The share root reports the directory's own name, as before.
 		name = filepath.Base(f.fs.root)
 	}
-	return attrOf(name, info), nil
+	attr := attrOf(name, info)
+	attr.FileID = f.fs.fileID(f.name, info, f.file)
+	return attr, nil
 }
 
 func (f *localFile) Close() error {

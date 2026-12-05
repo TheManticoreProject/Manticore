@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/binary"
-	"hash/fnv"
 	"strings"
 	"time"
 
@@ -45,7 +44,15 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	variable := false
 	switch req.InfoType {
 	case infoFile:
-		attr, err := open.fs().Stat(open.currentPath())
+		var attr smb1.FileAttr
+		var err error
+		if open.isDir {
+			// A backend can represent a directory open without an OS handle.
+			// Use the path tracked through SMB renames for directory metadata.
+			attr, err = open.fs().Stat(open.currentPath())
+		} else {
+			attr, err = open.file.Stat()
+		}
 		if err != nil {
 			return smb1.StatusForFSError(err)
 		}
@@ -90,7 +97,7 @@ func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, 
 		standard := standardInfo(attr, open.deleteOnClose)
 		encoded, err = standard.Marshal()
 	case infoclass.FileInternalInformation:
-		encoded = binary.LittleEndian.AppendUint64(nil, fileIndex(open.currentPath()))
+		encoded = binary.LittleEndian.AppendUint64(nil, attr.FileID)
 	case infoclass.FileEaInformation:
 		encoded = make([]byte, 4)
 	case infoclass.FileAccessInformation:
@@ -113,7 +120,7 @@ func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, 
 	case infoclass.FileAllInformation:
 		all := filesystem.FileAllInformation{
 			Basic: basicInfo(attr), Standard: standardInfo(attr, open.deleteOnClose),
-			IndexNumber: int64(fileIndex(open.currentPath())), AccessFlags: open.access,
+			IndexNumber: int64(attr.FileID), AccessFlags: open.access,
 			FileName: `\` + toWindowsPath(open.currentPath()),
 		}
 		encoded, err = all.Marshal()
@@ -366,7 +373,7 @@ func (c *Connection) queryDirectory(r *request, resp *response) nt_status.NT_STA
 	var output []byte
 	last := 0
 	for s.next < len(s.entries) {
-		entry := encodeDirectoryEntry(req.FileInformationClass, open.currentPath(), s.entries[s.next].Attr)
+		entry := encodeDirectoryEntry(req.FileInformationClass, s.entries[s.next].Attr)
 		start := (len(output) + 7) &^ 7
 		if start+len(entry) > int(req.OutputBufferLength) {
 			break
@@ -407,10 +414,10 @@ func supportedDirectoryClass(class uint8) bool {
 }
 
 // encodeDirectoryEntry renders one listing entry, its NextEntryOffset zero.
-func encodeDirectoryEntry(class uint8, directory string, attr smb1.FileAttr) []byte {
+func encodeDirectoryEntry(class uint8, attr smb1.FileAttr) []byte {
 	created, accessed, modified, changed := filetime(attr.Created), filetime(attr.Accessed), filetime(attr.Modified), filetime(attr.Changed)
 	attributes := attributesOf(attr)
-	id := fileIndex(joinPath(directory, attr.Name))
+	id := attr.FileID
 
 	var entry interface{ Marshal() ([]byte, error) }
 	switch infoclass.FileInformationClass(class) {
@@ -426,6 +433,10 @@ func encodeDirectoryEntry(class uint8, directory string, attr smb1.FileAttr) []b
 			EndOfFile: attr.Size, AllocationSize: attr.AllocationSize, FileAttributes: attributes, FileName: attr.Name,
 		}
 		binary.LittleEndian.PutUint64(extd.FileId[:8], id)
+		if id == ^uint64(0) {
+			// MS-FSCC 2.1.10 reserves the full 128-bit all-ones value.
+			binary.LittleEndian.PutUint64(extd.FileId[8:], id)
+		}
 		entry = extd
 	case infoclass.FileFullDirectoryInformation:
 		entry = &filesystem.FileFullDirectoryInformation{
@@ -479,14 +490,6 @@ func attributesOf(attr smb1.FileAttr) uint32 {
 		attributes |= fileflags.FILE_ATTRIBUTE_READONLY
 	}
 	return attributes
-}
-
-// fileIndex is a stable, non-zero identifier for a path. Clients use it as an
-// inode number, so every file sharing one value would look like hard links.
-func fileIndex(path string) uint64 {
-	h := fnv.New64a()
-	h.Write([]byte(path))
-	return h.Sum64() | 1
 }
 
 // unixEpochAsFiletime is 1970-01-01 in 100ns intervals since 1601-01-01.
