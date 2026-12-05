@@ -21,7 +21,7 @@ type baseRegEnumValueRequest struct {
 	DwIndex       ndr.DWORD
 	LpValueNameIn msrrp.RRP_UNICODE_STRING
 	LpType        *ndr.DWORD `ndr:"unique"`
-	LpData        []uint8    `ndr:"unique,varying"`
+	LpData        []uint8    `ndr:"unique,size_is=LpcbData,varying,length_is=LpcbLen"`
 	LpcbData      *ndr.DWORD `ndr:"unique"`
 	LpcbLen       *ndr.DWORD `ndr:"unique"`
 }
