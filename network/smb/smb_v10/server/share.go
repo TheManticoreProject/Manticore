@@ -113,6 +113,10 @@ type FileAttr struct {
 	// this entry.
 	FileID uint64
 
+	// VolumeID identifies the storage volume containing this entry. Zero
+	// means the backend does not have a volume identifier.
+	VolumeID uint64
+
 	// Size is the length in bytes, and AllocationSize the space reserved for it.
 	// A backend that does not distinguish the two reports the same value twice.
 	Size           int64

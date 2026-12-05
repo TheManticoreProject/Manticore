@@ -4,6 +4,6 @@ package server
 
 import "os"
 
-func (fs *LocalFileSystem) fileID(_ string, _ os.FileInfo, _ *os.File) uint64 {
-	return 0
+func (fs *LocalFileSystem) fileIdentity(_ string, _ os.FileInfo, _ *os.File) (fileID, volumeID uint64) {
+	return 0, 0
 }

@@ -181,6 +181,9 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	if maximalAccess, ok := maximalAccessContext(requestContexts, share, attr, answer.ChangeTime); ok {
 		responseContexts = append(responseContexts, maximalAccess)
 	}
+	if onDiskID, ok := onDiskIDContext(requestContexts, attr); ok {
+		responseContexts = append(responseContexts, onDiskID)
+	}
 	answer.CreateContexts, _ = createcontext.Marshal(responseContexts)
 	answer.AllocationSize, answer.EndOfFile = uint64(attr.AllocationSize), uint64(attr.Size)
 	answer.FileAttributes = attributesOf(attr)
@@ -188,6 +191,28 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	resp.command = answer
 	logger.Debugf("SMB2 server: %s opened %q on %q", c.remote, path, share.Name)
 	return nt_status.NT_STATUS_SUCCESS
+}
+
+// onDiskIDContext answers QFid with the opened object's storage identifiers.
+// Durable reconnects skip this context (MS-SMB2 3.3.5.9.9).
+func onDiskIDContext(contexts []createcontext.CreateContext, attr smb1.FileAttr) (createcontext.CreateContext, bool) {
+	requested := false
+	for _, context := range contexts {
+		switch {
+		case bytes.Equal(context.Name, createcontext.NameDurableHandleRecon),
+			bytes.Equal(context.Name, createcontext.NameDurableHandleReconV2):
+			return createcontext.CreateContext{}, false
+		case bytes.Equal(context.Name, createcontext.NameQueryOnDiskID) && len(context.Data) == 0:
+			requested = true
+		}
+	}
+	if !requested {
+		return createcontext.CreateContext{}, false
+	}
+	data := make([]byte, 32)
+	binary.LittleEndian.PutUint64(data, attr.FileID)
+	binary.LittleEndian.PutUint64(data[8:], attr.VolumeID)
+	return createcontext.CreateContext{Name: createcontext.NameQueryOnDiskID, Data: data}, true
 }
 
 // maximalAccessContext answers MxAc for the open file (MS-SMB2 3.3.5.9.5).
