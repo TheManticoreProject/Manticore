@@ -15,13 +15,13 @@ import (
 )
 
 // ldapNTLMNegotiateFlags are the flags proposed in the NTLM NEGOTIATE of an LDAP
-// NTLM bind. Signing and sealing are not requested: the connection installs no NTLM
-// security layer after the bind, and a DC that negotiated them would expect every
-// later PDU to be protected. The CHALLENGE then offers neither, so neither is
-// negotiated whatever the AUTHENTICATE asserts.
+// NTLM bind. ALWAYS_SIGN permits a session key for the handshake MIC. SIGN
+// and SEAL would negotiate an NTLM security layer that this connection does
+// not install.
 const ldapNTLMNegotiateFlags = flags.NTLMSSP_NEGOTIATE_UNICODE |
 	flags.NTLMSSP_REQUEST_TARGET |
 	flags.NTLMSSP_NEGOTIATE_NTLM |
+	flags.NTLMSSP_NEGOTIATE_ALWAYS_SIGN |
 	flags.NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY |
 	flags.NTLMSSP_NEGOTIATE_TARGET_INFO |
 	flags.NTLMSSP_NEGOTIATE_128 |
@@ -83,10 +83,9 @@ func (n *nativeNTLMNegotiator) ChallengeResponse(challengeMessage []byte, userna
 	if err != nil {
 		return nil, err
 	}
-	// The AUTHENTICATE keeps the SIGN, SEAL and ALWAYS_SIGN flags the builder
-	// asserts. The DC keys the session on the flags both sides negotiated, which
-	// exclude them here, while a Server 2025 DC rejects an LDAPS AUTHENTICATE
-	// that carries a MIC with all three cleared (AcceptSecurityContext data 57).
+	// Report the negotiated protection before computing the handshake MIC.
+	const protection = flags.NTLMSSP_NEGOTIATE_SIGN | flags.NTLMSSP_NEGOTIATE_SEAL | flags.NTLMSSP_NEGOTIATE_ALWAYS_SIGN
+	auth.NegotiateFlags &^= protection &^ (ldapNTLMNegotiateFlags & chal.NegotiateFlags)
 	if auth.NeedsMIC {
 		if err := auth.ComputeMIC(n.negotiateMessage, challengeMessage); err != nil {
 			return nil, err
