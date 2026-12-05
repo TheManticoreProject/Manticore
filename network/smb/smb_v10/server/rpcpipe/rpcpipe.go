@@ -107,6 +107,11 @@ type Handler struct {
 	endpoints map[string]*rpcserver.Dispatcher
 }
 
+// SupportsRemoteRPCAPIs reports whether this handler has DCE/RPC endpoints.
+func (h *Handler) SupportsRemoteRPCAPIs() bool {
+	return h != nil && len(h.endpoints) > 0
+}
+
 // New builds a Handler serving srvsvc and wkssvc.
 //
 // Parameters:
