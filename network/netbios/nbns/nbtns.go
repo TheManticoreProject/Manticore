@@ -297,12 +297,21 @@ func (n *NetBIOSNameServer) MarkNameConflict(name string, scopeID string) error 
 // (0x20) unless a caller registered a full 16-byte name whose final byte is the
 // suffix; the marshaller (NodeName.marshal) supplies that padding.
 func (n *NetBIOSNameServer) NameTable() []NodeName {
+	return n.nameTable(nil)
+}
+
+// nameTable restricts the snapshot to active names in the supplied scope when
+// scope is non-nil. The empty string is the scope for unscoped requests.
+func (n *NetBIOSNameServer) nameTable(scope *string) []NodeName {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
 	entries := make([]NodeName, 0, len(n.names))
 	for _, key := range slices.Sorted(maps.Keys(n.names)) {
 		record := n.names[key]
+		if scope != nil && (record.Status != Active || !equalScope(record.ScopeID, *scope)) {
+			continue
+		}
 		// Recover the 16-byte NetBIOS form so the trailing suffix byte, if the
 		// caller embedded one, becomes the NODE_NAME suffix; a shorter base name
 		// yields a space-padded suffix.
@@ -331,6 +340,27 @@ func (n *NetBIOSNameServer) NameTable() []NodeName {
 	}
 
 	return entries
+}
+
+// equalScope folds only ASCII letters in DNS scope labels (RFC 1001 section 9
+// and RFC 4343 section 3), preserving the identity of other stored bytes.
+func equalScope(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		left, right := a[i], b[i]
+		if left >= 'A' && left <= 'Z' {
+			left += 'a' - 'A'
+		}
+		if right >= 'A' && right <= 'Z' {
+			right += 'a' - 'A'
+		}
+		if left != right {
+			return false
+		}
+	}
+	return true
 }
 
 // CleanExpiredNames removes names that have exceeded their TTL
