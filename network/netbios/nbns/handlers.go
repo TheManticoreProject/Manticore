@@ -136,6 +136,13 @@ func (h *PacketHandler) handleNodeStatus(request *NBNSPacket, response *NBNSPack
 	if names == nil {
 		return false
 	}
+	if name.Name == "*" {
+		// The decoder trimmed the spaces from this specific name. Restore
+		// a space so the encoder will use space padding for the answer.
+		specificName := *name
+		specificName.Name += " "
+		name = &specificName
+	}
 	response.Header.Flags = FlagResponse | FlagAuthoritative
 	rdata := buildNodeStatusRData(names, h.nodeStatusMAC)
 	response.Answers = append(response.Answers, NBNSResourceRecord{

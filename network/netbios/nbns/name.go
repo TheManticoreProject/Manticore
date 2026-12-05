@@ -65,12 +65,15 @@ const (
 
 // Validate checks if a NetBIOS name is valid
 func (n *NetBIOSName) Validate() error {
+	return n.validate(false)
+}
+
+func (n *NetBIOSName) validate(allowLeadingAsterisk bool) error {
 	if len(n.Name) > NetBIOSNameLength {
 		return fmt.Errorf("name too long: max %d bytes", NetBIOSNameLength)
 	}
 
-	// NetBIOS names cannot start with *
-	if strings.HasPrefix(n.Name, "*") {
+	if !allowLeadingAsterisk && strings.HasPrefix(n.Name, "*") {
 		return fmt.Errorf("name cannot start with *")
 	}
 
@@ -87,7 +90,11 @@ func (n *NetBIOSName) Validate() error {
 // FirstLevelEncode performs the first level encoding of a NetBIOS name
 // as specified in RFC 1001 section 14.1
 func (n *NetBIOSName) FirstLevelEncode() (string, error) {
-	if err := n.Validate(); err != nil {
+	return n.firstLevelEncode(false)
+}
+
+func (n *NetBIOSName) firstLevelEncode(allowLeadingAsterisk bool) (string, error) {
+	if err := n.validate(allowLeadingAsterisk); err != nil {
 		return "", err
 	}
 
