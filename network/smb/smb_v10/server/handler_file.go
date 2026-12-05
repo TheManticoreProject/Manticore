@@ -426,12 +426,9 @@ func handleReadAndx(conn *Connection, w ResponseWriter, req *message.Message) nt
 	// Bounded by what the client asked for and by what the connection agreed a
 	// message may carry, so a client cannot ask for a response it could not
 	// receive.
-	length := readLengthOf(conn, open, request)
-	if limit := conn.readLimit(); length > limit {
-		length = limit
-	}
-	if length < 0 {
-		length = 0
+	length := max(conn.readLimit(), 0)
+	if want := readLengthOf(conn, open, request); uint64(want) < uint64(length) {
+		length = int(want)
 	}
 
 	// A pipe handle is a stream of the answer a transaction produced, not a file:
@@ -522,18 +519,19 @@ func (c *Connection) readLimit() int {
 // a named pipe or an I/O device. So the handle decides how the field is read, and
 // treating a pipe's timeout as a length would ask the backend for gigabytes
 // because the client asked it to wait a while.
-func readLengthOf(conn *Connection, open *Open, request *commands.ReadAndxRequest) int {
-	length := int(request.MaxCountOfBytesToReturn)
+func readLengthOf(conn *Connection, open *Open, request *commands.ReadAndxRequest) uint32 {
+	length := uint32(request.MaxCountOfBytesToReturn)
 	if open.IsPipe || !largeTransfersAgreed(conn, capabilities.CAP_LARGE_READX) {
 		return length
 	}
 
-	// MaxCountHigh is the first word of the union and the second is Reserved,
-	// which the server must ignore: [MS-SMB] section 2.2.4.2.1 says the client
-	// "SHOULD be set to 0xFFFF [...] if MaxCountHigh is 0xFFFF" and that "For all
-	// values, this field MUST be ignored by the server". Rejecting a request that
-	// set it would refuse the largest read a client is told to ask for.
-	return int(uint32(request.Timeout)&0xFFFF)<<16 | length
+	// The union's second word is Reserved. MS-SMB 3.3.5.7 also excludes a
+	// MaxCountHigh of 0xFFFF from the count, whatever the reserved word contains.
+	high := uint32(request.Timeout) & 0xFFFF
+	if high == 0xFFFF {
+		return length
+	}
+	return high<<16 | length
 }
 
 // writeLengthOf is how many bytes a write request says it carries.
