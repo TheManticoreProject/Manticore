@@ -518,15 +518,14 @@ func expectMessageType(message []byte, want types.MessageType) error {
 // the logon successful. So the final leg carries this rather than nothing.
 //
 // No responseToken accompanies it: NTLM's last message is the client's
-// AUTHENTICATE, so there is nothing left for the server to send. The mechanism is
-// named again so an initiator that tracks which mechanism was settled on can
-// confirm it.
+// AUTHENTICATE. RFC 4178 section 4.2.2 places supportedMech only in the first
+// reply, which carried the NTLM CHALLENGE.
 //
 // Returns:
 //   - The marshalled SecurityBlob
 //   - An error if it cannot be built
 func (ctx *AcceptContext) CompletionToken() ([]byte, error) {
-	negTokenResp := NewNegTokenResp(NegStateAcceptCompleted, NtlmOID, nil)
+	negTokenResp := NewNegTokenResp(NegStateAcceptCompleted, nil, nil)
 	marshalledNegTokenResp, err := negTokenResp.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the completing NegTokenResp: %v", err)
