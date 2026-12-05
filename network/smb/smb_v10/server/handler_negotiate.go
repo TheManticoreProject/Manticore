@@ -135,6 +135,12 @@ func handleNegotiate(conn *Connection, w ResponseWriter, req *message.Message) n
 	// no raw-mode capability is advertised, so no client issues a raw transfer.
 	response.MaxRawSize = types.ULONG(defaultMaxRawSize)
 	response.Capabilities = serverCapabilities
+	if ipc := conn.Server.Share("IPC$"); ipc != nil && ipc.Type == ShareTypeNamedPipe {
+		// Only a pipe handler that serves DCE/RPC can advertise remote APIs.
+		if rpc, ok := ipc.Pipes.(interface{ SupportsRemoteRPCAPIs() bool }); ok && rpc.SupportsRemoteRPCAPIs() {
+			response.Capabilities |= capabilities.CAP_RPC_REMOTE_APIS
+		}
+	}
 
 	sessionKey, err := randomUint32()
 	if err != nil {

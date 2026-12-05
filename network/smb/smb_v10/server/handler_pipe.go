@@ -25,6 +25,9 @@ import (
 // exist and to open one; everything the client does afterwards happens on the
 // PipeSession the open returns.
 //
+// An IPC$ handler can also implement SupportsRemoteRPCAPIs() bool to report
+// whether it serves DCE/RPC APIs for negotiation of CAP_RPC_REMOTE_APIS.
+//
 // A handler is called on the goroutine serving the connection, so an
 // implementation that blocks holds that client up. One handler serves every
 // connection to its share, so OpenPipe may be called concurrently.
