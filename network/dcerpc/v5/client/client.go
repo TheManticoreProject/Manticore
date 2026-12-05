@@ -139,9 +139,9 @@ type Client struct {
 	proposeConcMpx bool
 	concMpxAcked   bool
 
-	// proposeHeaderSign makes Bind set PFC_SUPPORT_HEADER_SIGN in the bind's
-	// pfc_flags, offering header signing on the association; headerSignAcked records
-	// whether the server echoed it in the bind_ack. Set via EnableHeaderSigning.
+	// proposeHeaderSign is an explicit header-signing offer. The native NTLM
+	// provider also offers it for integrity and privacy. headerSignAcked records
+	// whether the peer acknowledged an offer.
 	proposeHeaderSign bool
 	headerSignAcked   bool
 }
@@ -223,9 +223,8 @@ func (c *Client) ConcurrentMultiplexingSupported() bool { return c.concMpxAcked 
 // it advertises the capability the server may require.
 func (c *Client) EnableHeaderSigning() { c.proposeHeaderSign = true }
 
-// HeaderSigningSupported reports whether the server acknowledged
-// PFC_SUPPORT_HEADER_SIGN in its bind_ack. It is meaningful only after a successful
-// Bind that proposed it via EnableHeaderSigning.
+// HeaderSigningSupported reports whether the server acknowledged a header-signing
+// offer in the bind_ack.
 func (c *Client) HeaderSigningSupported() bool { return c.headerSignAcked }
 
 // Bind connects the transport and binds to the interface identified by
@@ -285,7 +284,10 @@ func (c *Client) Bind(abstractSyntax syntax.SyntaxID) error {
 	if c.proposeConcMpx {
 		bindFlags |= pdu.PFCConcMpx
 	}
-	if c.proposeHeaderSign {
+	// Native NTLM already protects the header and trailer with the stub.
+	offerHeaderSign := c.proposeHeaderSign ||
+		(c.authType == pdu.AuthTypeNTLMSSP && c.creds != nil && c.authLevel >= pdu.AuthLevelPktIntegrity)
+	if offerHeaderSign {
 		bindFlags |= pdu.PFCSupportHeaderSign
 	}
 	bind.Header = pdu.NewHeader(pdu.PacketTypeBind, bindFlags, c.callID)
@@ -339,7 +341,7 @@ func (c *Client) Bind(abstractSyntax syntax.SyntaxID) error {
 		// PFC_SUPPORT_HEADER_SIGN in the bind_ack ([MS-RPCE] 2.2.2.3). Record it only
 		// when we proposed it, so a server that sets the bit unsolicited does not read
 		// as a negotiated capability.
-		if c.proposeHeaderSign && hdr.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
+		if offerHeaderSign && hdr.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
 			c.headerSignAcked = true
 		}
 		ctxID, negotiated, ok := selectContext(bind.ContextList, ack.Results)
