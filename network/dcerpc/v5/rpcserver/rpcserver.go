@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
@@ -62,15 +63,11 @@ const responseBodyOverhead = 8
 // served here take requests of a few hundred bytes.
 const MaxRequestStub = 1 << 20
 
-// defaultAssocGroup is the association group handed out when a client asks for
-// one.
-const defaultAssocGroup = 0x00001234
-
 // Dispatcher is the set of interfaces an endpoint answers for.
 //
-// It holds no per-call and no per-client state, so one Dispatcher serves every
-// client of its endpoint and is safe for concurrent use. What a bind establishes
-// belongs to an Association, which Open returns one of.
+// One Dispatcher serves every client of its endpoint and is safe for concurrent
+// use. It tracks group membership. Per-connection and per-call state belongs to
+// the Association returned by Open.
 type Dispatcher struct {
 	// services are the interfaces this endpoint answers for. Written once by New
 	// and only read afterwards.
@@ -86,6 +83,16 @@ type Dispatcher struct {
 	// Nil leaves the acceptor driven solely by EnableNTLM. It mirrors the SMB
 	// server's Config.OnAcceptContext.
 	onAcceptContext func(accept *spnego.AcceptContext)
+
+	groupMu sync.Mutex
+	groups  map[uint32]*associationGroup
+}
+
+var nextGroupID atomic.Uint32
+
+type associationGroup struct {
+	peer    string
+	members int
 }
 
 // New builds a Dispatcher for a set of interfaces.
@@ -121,7 +128,16 @@ func (d *Dispatcher) Open() *Association {
 // the primary endpoint as its secondary address (MS-RPCE section 3.3.1.5.5).
 // Examples are a named pipe such as \PIPE\srvsvc and a TCP port such as "135".
 // Empty or unrepresentable endpoints are omitted from the acknowledgment.
+// Use OpenWithPeer when the transport can identify peers across connections.
 func (d *Dispatcher) OpenWithEndpoint(endpoint string) *Association {
+	return d.OpenWithPeer(endpoint, "")
+}
+
+// OpenWithPeer starts a connection for an endpoint and a transport-verified peer.
+// The same nonempty peer identity must be supplied for connections that may join
+// each other's groups. An empty peer cannot join a group on another connection.
+// Call Close when the transport connection ends.
+func (d *Dispatcher) OpenWithPeer(endpoint, peer string) *Association {
 	if len(endpoint) >= math.MaxUint16 || strings.IndexFunc(endpoint, func(r rune) bool {
 		return r == 0 || r > unicode.MaxASCII
 	}) >= 0 {
@@ -130,6 +146,7 @@ func (d *Dispatcher) OpenWithEndpoint(endpoint string) *Association {
 	return &Association{
 		dispatcher:      d,
 		endpoint:        endpoint,
+		peer:            peer,
 		contexts:        map[uint16]Service{},
 		maxXmitFragment: DefaultMaxFragment,
 		maxRecvFragment: DefaultMaxFragment,
@@ -162,6 +179,12 @@ type Association struct {
 	// order they arrived; a transport with several calls in flight gets them
 	// answered one after another.
 	handling sync.Mutex
+
+	peer string
+
+	// handling also guards membership and close for this connection.
+	groupID uint32
+	closed  bool
 
 	// contexts maps a presentation context identifier to the interface the
 	// client bound it to. It is what makes a request's p_cont_id meaningful:
@@ -207,6 +230,10 @@ func (a *Association) Handle(request []byte) ([]byte, error) {
 	a.handling.Lock()
 	defer a.handling.Unlock()
 
+	if a.closed {
+		return nil, errors.New("RPC association is closed")
+	}
+
 	header, err := pdu.PeekHeader(request)
 	if err != nil {
 		return nil, fmt.Errorf("not a DCE/RPC PDU: %w", err)
@@ -242,6 +269,16 @@ func (a *Association) Handle(request []byte) ([]byte, error) {
 		logger.Debugf("rpcserver: refusing packet type %s", header.PacketType)
 		return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
 	}
+}
+
+// Close ends the connection and releases its association group membership.
+func (a *Association) Close() error {
+	a.handling.Lock()
+	defer a.handling.Unlock()
+
+	a.closed = true
+	a.leaveGroup()
+	return nil
 }
 
 // handleBind answers a bind or an alter_context.
@@ -371,15 +408,17 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	if len(bound) == 0 {
 		logger.Debugf("rpcserver: no presentation context in %s could be accepted", header.PacketType)
 	}
+	newMember := !altering && a.groupID == 0
+	if !altering && !a.bindGroup(bind.AssocGroupID) {
+		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
+	}
 	xmit, recv := a.negotiate(bound, bind, altering, auth != nil)
 
 	ack := &pdu.BindAck{
-		Header:      pdu.NewHeader(pdu.PacketTypeBindAck, pdu.PFCFirstFrag|pdu.PFCLastFrag, header.CallID),
-		MaxXmitFrag: xmit,
-		MaxRecvFrag: recv,
-		// The association group is the client's when it named one, and 0x1234
-		// otherwise; the value is opaque and only has to be non-zero and stable.
-		AssocGroupID: assocGroup(bind.AssocGroupID),
+		Header:       pdu.NewHeader(pdu.PacketTypeBindAck, pdu.PFCFirstFrag|pdu.PFCLastFrag, header.CallID),
+		MaxXmitFrag:  xmit,
+		MaxRecvFrag:  recv,
+		AssocGroupID: a.groupID,
 		Results:      results,
 	}
 	if !altering {
@@ -408,6 +447,9 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		encoded, err = ack.Marshal()
 	}
 	if err != nil {
+		if newMember {
+			a.leaveGroup()
+		}
 		return nil, fmt.Errorf("failed to marshal the bind_ack: %w", err)
 	}
 
@@ -801,16 +843,59 @@ func negotiatedFragment(requested uint16) uint16 {
 	return min(requested, DefaultMaxFragment)
 }
 
-// assocGroup echoes the client's association group, or invents one when it asked
-// the server to.
-//
-// A client sends zero to mean "give me a group"; the value is opaque and only has
-// to be non-zero, since this endpoint keeps no per-group state to look up.
-func assocGroup(requested uint32) uint32 {
-	if requested == 0 {
-		return defaultAssocGroup
+// bindGroup assigns this connection to a new group or joins one held by the same
+// transport peer. A connection stays in one group until it closes.
+func (a *Association) bindGroup(requested uint32) bool {
+	if a.groupID != 0 {
+		return requested == 0 || requested == a.groupID
 	}
-	return requested
+	d := a.dispatcher
+	d.groupMu.Lock()
+	defer d.groupMu.Unlock()
+
+	if requested != 0 {
+		group := d.groups[requested]
+		if group == nil || a.peer == "" || group.peer != a.peer {
+			return false
+		}
+		group.members++
+		a.groupID = requested
+		return true
+	}
+	for {
+		id := nextGroupID.Add(1)
+		if id != 0 && d.groups[id] == nil {
+			a.groupID = id
+			// A connection with no authenticated peer cannot share its group.
+			if a.peer != "" {
+				if d.groups == nil {
+					d.groups = make(map[uint32]*associationGroup)
+				}
+				d.groups[id] = &associationGroup{peer: a.peer, members: 1}
+			}
+			return true
+		}
+	}
+}
+
+func (a *Association) leaveGroup() {
+	if a.groupID == 0 {
+		return
+	}
+	id := a.groupID
+	a.groupID = 0
+	if a.peer == "" {
+		return
+	}
+	d := a.dispatcher
+	d.groupMu.Lock()
+	defer d.groupMu.Unlock()
+
+	group := d.groups[id]
+	group.members--
+	if group.members == 0 {
+		delete(d.groups, id)
+	}
 }
 
 // The bind_nak reject reasons ([C706] 12.6.4.5).

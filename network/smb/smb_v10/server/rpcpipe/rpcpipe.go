@@ -208,6 +208,12 @@ func sharesOf(srv *server.Server) []ShareEntry {
 //   - The session, or an error naming the pipe when this handler does not serve
 //     it
 func (h *Handler) OpenPipe(name string) (server.PipeSession, error) {
+	return h.OpenPipeForPeer(name, "")
+}
+
+// OpenPipeForPeer opens a pipe whose RPC association can join a group held by
+// another live pipe open that the SMB transport identifies as the same peer.
+func (h *Handler) OpenPipeForPeer(name, peer string) (server.PipeSession, error) {
 	endpoint := normalisePipeName(name)
 	dispatcher, served := h.endpoints[endpoint]
 	if !served {
@@ -219,7 +225,7 @@ func (h *Handler) OpenPipe(name string) (server.PipeSession, error) {
 
 	logger.Debugf("rpcpipe: opened %q", endpoint)
 	address := `\PIPE\` + strings.ReplaceAll(endpoint, "/", `\`)
-	return &Session{name: endpoint, association: dispatcher.OpenWithEndpoint(address)}, nil
+	return &Session{name: endpoint, association: dispatcher.OpenWithPeer(address, peer)}, nil
 }
 
 // Session is one open of a pipe served by a Handler.
@@ -326,7 +332,7 @@ func (s *Session) Close() error {
 	// pending is left alone: only Transact touches it, and Transact refuses a
 	// closed session before reading it.
 	s.closed = true
-	return nil
+	return s.association.Close()
 }
 
 // Bound reports how many presentation contexts this open has negotiated, which is

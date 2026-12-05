@@ -8,11 +8,10 @@
 //
 // # Dispatchers and associations
 //
-// A Dispatcher is the set of interfaces an endpoint answers for, and holds nothing
-// that belongs to a client. Dispatcher.Open starts an Association, which is one
-// client's conversation with the endpoint and holds what a bind establishes: which
-// interface each presentation context names, and the largest fragment that client
-// will accept. Association.Handle is what answers a PDU.
+// A Dispatcher holds an endpoint's interfaces and active association groups.
+// Dispatcher.Open starts an Association for one transport connection. It holds
+// the presentation contexts and fragment sizes that the connection negotiated.
+// Association.Handle answers a PDU.
 //
 // The split is what the transport dictates. A caller knows what one client is —
 // one open of a named pipe, one TCP connection — and the Dispatcher does not, so
@@ -22,7 +21,10 @@
 // context its association never negotiated is faulted with
 // nca_s_fault_context_mismatch rather than guessed at.
 // Dispatcher.OpenWithEndpoint lets the transport supply its primary endpoint
-// for the secondary address in the bind acknowledgement.
+// for the secondary address in the bind acknowledgement. A transport that can
+// identify peers across connections can use Dispatcher.OpenWithPeer to allow
+// joins to an existing group. Association.Close releases the membership when
+// the transport connection ends.
 //
 // # What a Service is
 //
