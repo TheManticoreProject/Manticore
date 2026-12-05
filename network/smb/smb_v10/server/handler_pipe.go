@@ -72,6 +72,9 @@ func (c *Connection) openPipeSession(tree *Tree, name string) (PipeSession, erro
 //
 // A session belongs to one open on one connection, and the server never uses one
 // from two goroutines at once.
+//
+// A session may implement MaximalAccess() uint32 to report the access its
+// backend allows for the SMB2 CREATE maximal-access query.
 type PipeSession interface {
 	// Transact writes a message to the pipe and returns the answer.
 	//

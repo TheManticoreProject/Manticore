@@ -178,7 +178,16 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	}
 	answer.CreationTime, answer.LastAccessTime = filetime(attr.Created), filetime(attr.Accessed)
 	answer.LastWriteTime, answer.ChangeTime = filetime(attr.Modified), filetime(attr.Changed)
-	if maximalAccess, ok := maximalAccessContext(requestContexts, share, attr, answer.ChangeTime); ok {
+	maximalAccess, requested := maximalAccessContext(requestContexts, answer.ChangeTime, func() (uint32, nt_status.NT_STATUS) {
+		backend, supportsReadOnly := share.FS.(interface{ IsReadOnly() bool })
+		readOnly := share.ReadOnly || (supportsReadOnly && backend.IsReadOnly())
+		access, status := grantedAccess(maximumAllowed, readOnly)
+		if attr.ReadOnly && !attr.IsDir {
+			access &^= writeDataRights
+		}
+		return access, status
+	})
+	if requested {
 		responseContexts = append(responseContexts, maximalAccess)
 	}
 	if onDiskID, ok := onDiskIDContext(requestContexts, attr); ok {
@@ -215,8 +224,8 @@ func onDiskIDContext(contexts []createcontext.CreateContext, attr smb1.FileAttr)
 	return createcontext.CreateContext{Name: createcontext.NameQueryOnDiskID, Data: data}, true
 }
 
-// maximalAccessContext answers MxAc for the open file (MS-SMB2 3.3.5.9.5).
-func maximalAccessContext(contexts []createcontext.CreateContext, share *Share, attr smb1.FileAttr, changeTime uint64) (createcontext.CreateContext, bool) {
+// maximalAccessContext answers MxAc for the opened object (MS-SMB2 3.3.5.9.5).
+func maximalAccessContext(contexts []createcontext.CreateContext, changeTime uint64, query func() (uint32, nt_status.NT_STATUS)) (createcontext.CreateContext, bool) {
 	for _, context := range contexts {
 		if !bytes.Equal(context.Name, createcontext.NameQueryMaximalAccess) {
 			continue
@@ -226,12 +235,7 @@ func maximalAccessContext(contexts []createcontext.CreateContext, share *Share, 
 		if len(context.Data) == 8 && binary.LittleEndian.Uint64(context.Data) == changeTime {
 			status = nt_status.NT_STATUS_NONE_MAPPED
 		} else {
-			backend, supportsReadOnly := share.FS.(interface{ IsReadOnly() bool })
-			readOnly := share.ReadOnly || (supportsReadOnly && backend.IsReadOnly())
-			access, status = grantedAccess(maximumAllowed, readOnly)
-			if attr.ReadOnly && !attr.IsDir {
-				access &^= writeDataRights
-			}
+			access, status = query()
 		}
 		data := binary.LittleEndian.AppendUint32(nil, uint32(status))
 		data = binary.LittleEndian.AppendUint32(data, access)
