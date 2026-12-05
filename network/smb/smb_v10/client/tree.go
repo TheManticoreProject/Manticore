@@ -11,6 +11,9 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/types"
 )
 
+// MS-SMB section 2.2.4.7.1 defines the request bit for extended share information.
+const treeConnectAndxExtendedResponse = 0x0008
+
 // TreeConnect represents an established tree connect between the client and share on the server
 type TreeConnect struct {
 	Connection *Connection // The SMB connection associated with this tree connect
@@ -52,7 +55,7 @@ func (c *Client) TreeConnect(shareName string) error {
 
 	treeConnectCmd.Service = []types.UCHAR("?????" + "\x00")
 
-	treeConnectCmd.Flags = 0x0000
+	treeConnectCmd.Flags = treeConnectAndxExtendedResponse
 	treeConnectCmd.Pad = []types.UCHAR{}
 
 	requestMsg.AddCommand(treeConnectCmd)
