@@ -399,6 +399,11 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		a.mutex.Unlock()
 	}
 	if auth != nil {
+		// Native NTLM already authenticates the full PDU at these levels.
+		// Acknowledge the eligible peer's offer as specified in MS-RPCE 3.3.1.5.2.2.
+		if auth.authLevel >= pdu.AuthLevelPktIntegrity && header.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
+			ack.Header.PacketFlags |= pdu.PFCSupportHeaderSign
+		}
 		ack.SecTrailer = pdu.SecTrailer{AuthType: auth.authType, AuthLevel: auth.authLevel, AuthContextID: auth.contextID}
 		ack.AuthValue = challengeToken
 	}
