@@ -89,10 +89,11 @@ func (p *SMBNamedPipe) Connect() error {
 	if p.opened {
 		return nil
 	}
+	// Each pipe open creates a separate instance (MS-SMB2 2.2.13).
 	fid, err := p.conn.CreateFile(
 		p.pipeName,
 		fileflags.GENERIC_READ|fileflags.GENERIC_WRITE,
-		fileflags.FILE_SHARE_READ|fileflags.FILE_SHARE_WRITE,
+		fileflags.FILE_SHARE_NONE,
 		fileflags.FILE_OPEN,
 		0,
 	)
