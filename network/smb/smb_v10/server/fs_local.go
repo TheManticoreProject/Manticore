@@ -232,13 +232,10 @@ func translate(err error) error {
 func attrOf(name string, info os.FileInfo) FileAttr {
 	modified := info.ModTime().UTC()
 	attr := FileAttr{
-		Name:  name,
-		IsDir: info.IsDir(),
-		Size:  info.Size(),
-		// The host does not report an allocation size portably, so it is the
-		// length rounded up to a 512-byte boundary, which is what a client uses
-		// it for.
-		AllocationSize: (info.Size() + 511) / 512 * 512,
+		Name:           name,
+		IsDir:          info.IsDir(),
+		Size:           info.Size(),
+		AllocationSize: roundFileAllocation(localAllocatedBytes(info)),
 		ReadOnly:       info.Mode().Perm()&0o200 == 0,
 		// Use the modification time if the host metadata lacks a distinct time.
 		Created:  modified,
@@ -606,8 +603,8 @@ func (fs *LocalFileSystem) VolumeInfo() (VolumeInfo, error) {
 		// path-derived fallback (see NewLocalFileSystem).
 		SerialNumber:             fs.serial,
 		CreationTime:             fs.created,
-		SectorsPerAllocationUnit: 8,
-		BytesPerSector:           512,
+		SectorsPerAllocationUnit: defaultSectorsPerAllocationUnit,
+		BytesPerSector:           defaultBytesPerSector,
 	}
 	// Report the real capacity and free space of the host volume backing the
 	// share. A share that advertised zero capacity (the former default) is both a
