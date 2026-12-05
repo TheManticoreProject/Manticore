@@ -140,9 +140,11 @@ type AcceptOptions struct {
 	// MintSubkey makes the acceptor generate its own sub-session key, return it in
 	// the AP-REP (setting the AcceptorSubkey per-message flag), and key per-message
 	// tokens with it. Requires mutual authentication so the initiator learns the
-	// key. When false the authenticator subkey (if any) or the ticket session key
+	// key. Otherwise the authenticator subkey (if any) or the ticket session key
 	// keys the per-message tokens.
 	MintSubkey bool
+	// MintAESSubkey enables the same behavior for AES sessions only.
+	MintAESSubkey bool
 	// Now overrides the acceptor's notion of the current time (for testing). Zero
 	// uses time.Now().
 	Now time.Time
@@ -311,9 +313,18 @@ func AcceptSecContext(token []byte, opts AcceptOptions) (outputToken []byte, ctx
 	// AP-REP) wins and sets the AcceptorSubkey flag; otherwise the authenticator
 	// subkey (if present) keys per-message tokens without the flag; otherwise the
 	// ticket session key does.
+	mutual := mutualRequired(apReq.APOptions)
+	mintSubkey := opts.MintSubkey
+	if opts.MintAESSubkey {
+		switch sessionEType {
+		case messages.ETypeAES128CTSHMACSHA196, messages.ETypeAES256CTSHMACSHA196,
+			messages.ETypeAES128CTSHMACSHA256, messages.ETypeAES256CTSHMACSHA384:
+			mintSubkey = true
+		}
+	}
 	var apRepSubkey *messages.EncryptionKey
 	switch {
-	case opts.MintSubkey:
+	case mutual && mintSubkey:
 		keyLen := kerbcrypto.KeyLen(sessionEType)
 		if keyLen <= 0 {
 			return nil, nil, fmt.Errorf("gssapi: cannot mint subkey for etype %d", sessionEType)
@@ -336,7 +347,7 @@ func AcceptSecContext(token []byte, opts AcceptOptions) (outputToken []byte, ctx
 	// acceptor's own per-message send sequence starts from the number it announces
 	// in the AP-REP, mirroring the initiator seeding its send sequence from the
 	// authenticator.
-	if !mutualRequired(apReq.APOptions) {
+	if !mutual {
 		return nil, ctx, nil
 	}
 
