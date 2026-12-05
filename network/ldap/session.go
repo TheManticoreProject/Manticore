@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"sync"
 
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
@@ -41,6 +42,9 @@ type Session struct {
 	host       string
 	port       int
 	connection *ldap.Conn
+	// Naming-context aliases share one lookup per connection.
+	namingContextsMu sync.Mutex
+	namingContexts   namingContextCache
 	// Credentials
 	credentials *credentials.Credentials
 	// Config

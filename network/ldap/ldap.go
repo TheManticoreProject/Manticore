@@ -37,6 +37,10 @@ const (
 //	    fmt.Println("Failed to retrieve Root DSE")
 //	}
 func (ldapSession *Session) GetRootDSE() (*Entry, error) {
+	return readRootDSE(ldapSession.connection, []string{"*"}, 1)
+}
+
+func readRootDSE(connection *goldapv3.Conn, attributes []string, sizeLimit int) (*Entry, error) {
 	// Specify LDAP search parameters
 	// https://pkg.go.dev/gopkg.in/ldap.v3#NewSearchRequest
 	searchRequest := goldapv3.NewSearchRequest(
@@ -47,7 +51,7 @@ func (ldapSession *Session) GetRootDSE() (*Entry, error) {
 		// DerefAliases
 		goldapv3.NeverDerefAliases,
 		// SizeLimit
-		1,
+		sizeLimit,
 		// TimeLimit
 		0,
 		// TypesOnly
@@ -55,13 +59,13 @@ func (ldapSession *Session) GetRootDSE() (*Entry, error) {
 		// Search filter
 		"(objectClass=*)",
 		// Attributes to retrieve
-		[]string{"*"},
+		attributes,
 		// Controls
 		nil,
 	)
 
 	// Perform LDAP search
-	searchResult, err := ldapSession.connection.Search(searchRequest)
+	searchResult, err := connection.Search(searchRequest)
 	if err != nil {
 		return nil, fmt.Errorf("error searching LDAP: %w", err)
 	}
