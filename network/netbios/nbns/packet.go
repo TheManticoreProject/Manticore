@@ -34,8 +34,14 @@ func marshalName(n *NetBIOSName) ([]byte, error) {
 		// than space-padded and begins with '*', which FirstLevelEncode rejects;
 		// encode it directly through the shared wildcard codec so a NODE STATUS
 		// RESPONSE can echo the wildcard question name it decoded from the
-		// request. The wildcard carries no scope.
+		// request, including the scope labels when supplied.
 		encoded = encodedWildcardName()
+		if n.ScopeID != "" {
+			if !isValidDomainName(n.ScopeID) {
+				return nil, fmt.Errorf("invalid scope ID format")
+			}
+			encoded += "." + n.ScopeID
+		}
 	} else {
 		var err error
 		encoded, err = n.FirstLevelEncode()
