@@ -17,9 +17,8 @@ import (
 
 // rpcNTLMNegotiateFlags are the flags proposed in the NTLM NEGOTIATE message for an
 // authenticated bind. They request extended session security (NTLMv2) with signing and
-// sealing at 128/56-bit strength, matching what the AUTHENTICATE message commits to.
-// Key exchange is deliberately not negotiated, so the exported session key equals the
-// NTLMv2 session base key and the signature checksum is not re-encrypted.
+// sealing at 128/56-bit strength. Binds that protect calls also request explicit
+// key exchange when building the NEGOTIATE token.
 const rpcNTLMNegotiateFlags = flags.NTLMSSP_NEGOTIATE_UNICODE |
 	flags.NTLMSSP_REQUEST_TARGET |
 	flags.NTLMSSP_NEGOTIATE_SIGN |
@@ -141,7 +140,12 @@ func (c *Client) negotiateToken() ([]byte, error) {
 	if c.authType != pdu.AuthTypeNTLMSSP {
 		return c.bindToken, nil
 	}
-	neg, err := negotiate.CreateNegotiateMessage("", c.workstation, rpcNTLMNegotiateFlags, nil)
+	negFlags := flags.NegotiateFlags(rpcNTLMNegotiateFlags)
+	if c.authLevel >= pdu.AuthLevelPkt {
+		// MS-NLMP 2.2.2.5 recommends explicit key exchange for message protection.
+		negFlags |= flags.NTLMSSP_NEGOTIATE_KEY_EXCH
+	}
+	neg, err := negotiate.CreateNegotiateMessage("", c.workstation, negFlags, nil)
 	if err != nil {
 		return nil, err
 	}
