@@ -363,6 +363,12 @@ func handleNtTransactIoctl(conn *Connection, req *message.Message, reassembly *t
 		return nil, nil, nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 
+	// IsFsctl occupies the low byte. Reject device IOCTLs before dispatch
+	// ([MS-SMB] 3.3.5.11.1).
+	if uint8(reassembly.setup[3]) == 0 {
+		return nil, nil, nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+
 	// The function code spans two setup words, low half first.
 	functionCode := uint32(reassembly.setup[0]) | uint32(reassembly.setup[1])<<16
 	handler, ok := fsctlHandlers[functionCode]
