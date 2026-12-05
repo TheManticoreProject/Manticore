@@ -299,17 +299,24 @@ func (n *NetBIOSNameServer) NameTable() []NodeName {
 	return n.nameTable(nil)
 }
 
-// nameTable restricts the snapshot to active names in the supplied scope when
-// scope is non-nil. The empty string is the scope for unscoped requests.
-func (n *NetBIOSNameServer) nameTable(scope *string) []NodeName {
+// nameTable restricts a query's snapshot to active names in its scope. It
+// returns nil if a specific target name is absent from that snapshot. A nil
+// query returns the full inventory.
+func (n *NetBIOSNameServer) nameTable(query *NetBIOSName) []NodeName {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
+	eligible := query == nil || query.Name == nodeStatusWildcardName
 	entries := make([]NodeName, 0, len(n.names))
 	for _, key := range slices.Sorted(maps.Keys(n.names)) {
 		record := n.names[key]
-		if scope != nil && (record.Status != Active || !equalScope(record.ScopeID, *scope)) {
+		if query != nil && (record.Status != Active || !equalScope(record.ScopeID, query.ScopeID)) {
 			continue
+		}
+		// The wire decoder strips space padding from the query name. Match
+		// the stored name the same way, keeping case and the service suffix.
+		if !eligible && strings.TrimRight(record.Name, " ") == query.Name {
+			eligible = true
 		}
 		// Recover the 16-byte NetBIOS form so the trailing suffix byte, if the
 		// caller embedded one, becomes the NODE_NAME suffix; a shorter base name
@@ -338,6 +345,9 @@ func (n *NetBIOSNameServer) nameTable(scope *string) []NodeName {
 		})
 	}
 
+	if !eligible {
+		return nil
+	}
 	return entries
 }
 
