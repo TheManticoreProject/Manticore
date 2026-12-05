@@ -38,7 +38,7 @@ func TestUDPBroadcastNameQueryMissIsSilent(t *testing.T) {
 	}{
 		{name: "broadcast hit", query: "PRESENT", flags: FlagRecursion | FlagBroadcast, transaction: 0x2101, wantFlags: 0x8400},
 		{name: "broadcast miss", query: "ABSENT", flags: FlagRecursion | FlagBroadcast, transaction: 0x2102},
-		{name: "directed miss", query: "ABSENT", flags: FlagRecursion, transaction: 0x2103, wantFlags: 0x8403},
+		{name: "directed miss", query: "ABSENT", transaction: 0x2103, wantFlags: 0x8403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request := &NBNSPacket{
