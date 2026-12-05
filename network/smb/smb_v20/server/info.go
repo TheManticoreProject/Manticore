@@ -415,6 +415,7 @@ func supportedDirectoryClass(class uint8) bool {
 
 // encodeDirectoryEntry renders one listing entry, its NextEntryOffset zero.
 func encodeDirectoryEntry(class uint8, attr smb1.FileAttr) []byte {
+	attr = attr.ForDirectoryListing()
 	created, accessed, modified, changed := filetime(attr.Created), filetime(attr.Accessed), filetime(attr.Modified), filetime(attr.Changed)
 	attributes := attributesOf(attr)
 	id := attr.FileID
