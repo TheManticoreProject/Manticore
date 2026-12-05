@@ -21,6 +21,8 @@
 // association, which is what makes them one conversation; a request naming a
 // context its association never negotiated is faulted with
 // nca_s_fault_context_mismatch rather than guessed at.
+// Dispatcher.OpenWithEndpoint lets the transport supply its primary endpoint
+// for the secondary address in the bind acknowledgement.
 //
 // # What a Service is
 //
