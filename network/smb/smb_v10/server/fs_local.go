@@ -231,7 +231,7 @@ func translate(err error) error {
 // attrOf renders a host entry.
 func attrOf(name string, info os.FileInfo) FileAttr {
 	modified := info.ModTime().UTC()
-	return FileAttr{
+	attr := FileAttr{
 		Name:  name,
 		IsDir: info.IsDir(),
 		Size:  info.Size(),
@@ -240,13 +240,14 @@ func attrOf(name string, info os.FileInfo) FileAttr {
 		// it for.
 		AllocationSize: (info.Size() + 511) / 512 * 512,
 		ReadOnly:       info.Mode().Perm()&0o200 == 0,
-		// Only one timestamp is portable, so it stands for all four rather than
-		// reporting a zero a client would render as the year 1601.
+		// Use the modification time if the host metadata lacks a distinct time.
 		Created:  modified,
 		Accessed: modified,
 		Modified: modified,
 		Changed:  modified,
 	}
+	applyHostFileTimes(info, &attr)
+	return attr
 }
 
 // Open opens or creates a file.
