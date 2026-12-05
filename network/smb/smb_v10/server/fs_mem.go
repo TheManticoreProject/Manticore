@@ -233,12 +233,13 @@ func (fs *MemoryFileSystem) allocateFileID() uint64 {
 	return fs.nextFileID
 }
 
-// attrOf renders an entry. The caller holds the lock.
-func (e *memoryEntry) attr() FileAttr {
+// entryAttr renders an entry. The caller holds the lock.
+func (fs *MemoryFileSystem) entryAttr(e *memoryEntry) FileAttr {
 	return FileAttr{
 		Name:           e.name,
 		IsDir:          e.isDir,
 		FileID:         e.fileID,
+		VolumeID:       uint64(fs.volume.SerialNumber),
 		Size:           int64(len(e.data)),
 		AllocationSize: int64(len(e.data)),
 		ReadOnly:       e.readOnly,
@@ -365,7 +366,7 @@ func (fs *MemoryFileSystem) Stat(path string) (FileAttr, error) {
 	if !ok {
 		return FileAttr{}, ErrNotFound
 	}
-	return entry.attr(), nil
+	return fs.entryAttr(entry), nil
 }
 
 // SetAttr applies the selected fields.
@@ -635,7 +636,7 @@ func (fs *MemoryFileSystem) ReadDir(path, pattern string) ([]DirEntry, error) {
 		if !matchPattern(pattern, name) {
 			continue
 		}
-		attr := entry.attr()
+		attr := fs.entryAttr(entry)
 		attr.Name = name
 		listed = append(listed, DirEntry{Attr: attr})
 	}
@@ -789,7 +790,7 @@ func (f *memoryFile) Stat() (FileAttr, error) {
 	if err != nil {
 		return FileAttr{}, err
 	}
-	return entry.attr(), nil
+	return f.fs.entryAttr(entry), nil
 }
 
 func (f *memoryFile) Close() error {

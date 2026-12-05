@@ -415,7 +415,7 @@ func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
 		name = fs.label
 	}
 	attr := attrOf(name, info)
-	attr.FileID = fs.fileID(relative, info, nil)
+	attr.FileID, attr.VolumeID = fs.fileIdentity(relative, info, nil)
 	return attr, nil
 }
 
@@ -588,7 +588,7 @@ func (fs *LocalFileSystem) ReadDir(path, pattern string) ([]DirEntry, error) {
 			continue
 		}
 		attr := attrOf(entry.Name(), entryInfo)
-		attr.FileID = fs.fileID(rel(joinPath(path, entry.Name())), entryInfo, nil)
+		attr.FileID, attr.VolumeID = fs.fileIdentity(rel(joinPath(path, entry.Name())), entryInfo, nil)
 		listed = append(listed, DirEntry{Attr: attr})
 	}
 
@@ -695,7 +695,7 @@ func (f *localFile) Stat() (FileAttr, error) {
 		name = filepath.Base(f.fs.root)
 	}
 	attr := attrOf(name, info)
-	attr.FileID = f.fs.fileID(f.name, info, f.file)
+	attr.FileID, attr.VolumeID = f.fs.fileIdentity(f.name, info, f.file)
 	return attr, nil
 }
 
