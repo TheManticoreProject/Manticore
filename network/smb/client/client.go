@@ -30,8 +30,9 @@ type Client struct {
 // supported versions, best first) and opts.Policy:
 //
 //   - PolicyStrictOrder (default) tries the preferred versions in order and
-//     returns the first the server accepts, reconnecting between attempts. It
-//     can select a lower dialect even when the server supports a higher one.
+//     returns the first the server accepts. It reconnects after failed SMB
+//     negotiation and returns immediately on a failed Direct TCP dial. It can
+//     select a lower dialect even when the server supports a higher one.
 //   - PolicyHighestInSet performs a single SMB1 multi-protocol negotiate and
 //     uses the server's highest-supported dialect within the set.
 func Dial(host string, port int, opts Options) (*Client, error) {

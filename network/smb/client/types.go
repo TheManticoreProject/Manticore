@@ -18,8 +18,8 @@ const (
 	// them and selects the first one the server accepts, so it can select SMB1
 	// even when the server also supports SMB2. The SMB2 dialects of the list are
 	// offered together in one native negotiate, in which the server selects its
-	// highest; dialects not listed are never offered. Each failed family costs a
-	// reconnect.
+	// highest. A failed SMB negotiation can trigger a reconnect for the next
+	// family. A Direct TCP dial failure ends Dial immediately.
 	PolicyStrictOrder NegotiationPolicy = iota
 	// PolicyHighestInSet performs a single multi-protocol negotiate over the
 	// whole preference set and uses the server's highest-supported dialect
@@ -60,7 +60,8 @@ type Options struct {
 	// DialTimeout bounds each connect/negotiate attempt during Dial, so that a
 	// server which silently drops a probe (e.g. an SMB1-only host receiving an
 	// SMB2 negotiate) fails the attempt instead of blocking forever, letting
-	// PolicyStrictOrder move on to the next preferred version. The bound is
+	// PolicyStrictOrder move on to the next preferred family. A timeout opening
+	// the Direct TCP connection ends Dial immediately. The bound is
 	// lifted once negotiation completes, so it does not constrain long-blocking
 	// operations such as CHANGE_NOTIFY. Zero applies DefaultDialTimeout; a
 	// negative value disables the bound.
