@@ -120,7 +120,13 @@ func unmarshalName(data []byte, offset int) (*NetBIOSName, int, error) {
 			return nil, 0, fmt.Errorf("truncated label")
 		}
 
-		labels = append(labels, string(data[pos:pos+length]))
+		label := string(data[pos : pos+length])
+		// A NetBIOS label cannot contain the separator used to join labels
+		// into their first-level representation (RFC 1001 section 14.1).
+		if strings.ContainsRune(label, '.') {
+			return nil, 0, fmt.Errorf("period inside NetBIOS label")
+		}
+		labels = append(labels, label)
 		if !followed {
 			consumed += length
 		}
