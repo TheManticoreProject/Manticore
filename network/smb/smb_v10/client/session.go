@@ -497,6 +497,8 @@ func (s *Session) SessionSetup() error {
 		// Clearing signMessages makes the deferred restore undo the arming.
 		signMessages = false
 		signingKey = nil
+	} else if err := authCtx.VerifyServerMechListMIC(authResponse.SecurityBlob); err != nil {
+		return fmt.Errorf("session setup: %w", err)
 	}
 
 	// When this setup activated signing, verify the signature on the successful
