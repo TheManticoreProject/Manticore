@@ -92,11 +92,11 @@ func (r *RemoteRegistry) OpenKeyByPath(keyPath string, samDesired ndr.DWORD) (Ha
 func (r *RemoteRegistry) queryValue(h Handle, valueName string) (RegistryValue, error) {
 	bufLen := uint32(256)
 	for attempts := 0; attempts < 5; attempts++ {
-		buf := make([]byte, bufLen)
-		typ := ndr.DWORD(0)
+		// A non-nil empty array requests data using the capacity in lpcbData.
+		// There are no input octets to send for a value query.
+		var typ, ln ndr.DWORD
 		cb := ndr.DWORD(bufLen)
-		ln := ndr.DWORD(bufLen)
-		rTyp, rData, rcb, _, err := r.BaseRegQueryValue(h, regName(valueName), &typ, buf, &cb, &ln)
+		rTyp, rData, rcb, _, err := r.BaseRegQueryValue(h, regName(valueName), &typ, []byte{}, &cb, &ln)
 		if err != nil {
 			if isStatus(err, win32.ERROR_MORE_DATA) && rcb != nil && uint32(*rcb) > bufLen {
 				bufLen = uint32(*rcb)
