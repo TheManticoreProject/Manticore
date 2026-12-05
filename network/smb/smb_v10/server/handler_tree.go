@@ -20,6 +20,12 @@ import (
 // volume reports (0x6) was a fingerprint.
 const nativeFileSystemName = "exFAT"
 
+const (
+	treeConnectExtendedResponse = 0x0008 // MS-SMB 2.2.4.7.1
+	treeConnectAllAccess        = 0x001f01ff
+	treeConnectReadAccess       = 0x001200a9
+)
+
 // handleTreeConnectAndx answers SMB_COM_TREE_CONNECT_ANDX: it connects a tree to
 // a named share and returns the identifier the client uses to act on it.
 //
@@ -53,6 +59,18 @@ func handleTreeConnectAndx(conn *Connection, w ResponseWriter, req *message.Mess
 	tid := tree.TID
 
 	response := commands.NewTreeConnectAndxResponse()
+	if request.Flags&treeConnectExtendedResponse != 0 {
+		response.Extended = true
+		response.MaximalShareAccessRights = treeConnectAllAccess
+		if share.ReadOnly {
+			response.MaximalShareAccessRights = treeConnectReadAccess
+		}
+		// Once admitted, a guest has the same share-level rights under the
+		// current share policy. A mandatory signature precludes guest logon.
+		if conn.Server.config.AllowGuest && conn.Server.config.SigningPolicy != SigningRequired {
+			response.GuestMaximalShareAccessRights = response.MaximalShareAccessRights
+		}
+	}
 	// The Service string is OEM even when the connection negotiated Unicode,
 	// which the response structure's own documentation notes.
 	response.Service = []types.UCHAR(string(share.Type))
