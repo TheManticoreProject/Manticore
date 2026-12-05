@@ -46,9 +46,7 @@ type Session struct {
 	// Config
 	useldaps    bool
 	usekerberos bool
-	// tlsSkipVerify controls whether the server certificate is verified for
-	// LDAPS connections. It defaults to true (verification disabled) to preserve
-	// the historical behavior; use SetTLSSkipVerify to enable verification.
+	// tlsSkipVerify disables certificate verification for LDAPS when explicitly set.
 	tlsSkipVerify bool
 	// gssapiLayer is the SASL GSSAPI security layer to negotiate for Kerberos
 	// binds (RFC 4752 §3.1). It defaults to no security layer (auth only); use
@@ -82,6 +80,7 @@ type Session struct {
 const DefaultPageSize uint32 = 1000
 
 // NewSession creates a new LDAP session with the provided configuration and credentials.
+// LDAPS verifies the server certificate and the connection host by default.
 //
 // Parameters:
 //
@@ -121,8 +120,6 @@ func NewSession(host string, port int, credentials *credentials.Credentials, use
 	// Config
 	s.useldaps = useldaps
 	s.usekerberos = usekerberos
-	// Preserve the historical default of not verifying the server certificate.
-	s.tlsSkipVerify = true
 	// Preserve the historical default of an auth-only GSSAPI bind (no ongoing
 	// sign/seal); callers opt into a security layer explicitly.
 	s.gssapiLayer = saslLayerNone
@@ -170,9 +167,9 @@ func (s *Session) SetGSSAPISealing() {
 //
 // Parameters:
 //
-//	skip (bool): When true (the default), the server certificate is not verified.
-//	             When false, the certificate chain and hostname are validated and
-//	             the connection fails if validation does not succeed.
+//	skip (bool): When false (the default), the certificate chain and hostname are
+//	             validated and the connection fails if validation does not succeed.
+//	             When true, the server certificate is not verified.
 //
 // This must be called before Connect to take effect.
 func (s *Session) SetTLSSkipVerify(skip bool) {
