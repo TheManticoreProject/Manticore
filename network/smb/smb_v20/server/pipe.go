@@ -1,12 +1,15 @@
 package server
 
 import (
+	"fmt"
+	"net"
 	"sort"
 	"strings"
 
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server/rpcpipe"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/codes"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
@@ -138,7 +141,13 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 		return nt_status.NT_STATUS_OBJECT_NAME_INVALID
 	}
 
-	session, err := c.server.pipes.OpenPipe(name)
+	var session smb1.PipeSession
+	var err error
+	if handler, ok := c.server.pipes.(smb1.PeerPipeHandler); ok {
+		session, err = handler.OpenPipeForPeer(name, c.pipePeer(r.session))
+	} else {
+		session, err = c.server.pipes.OpenPipe(name)
+	}
 	if err != nil {
 		logger.Debugf("SMB2 server: %s could not open pipe %q: %v", c.remote, name, err)
 		return statusForPipeError(err)
@@ -160,6 +169,22 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 	resp.command = answer
 	logger.Debugf("SMB2 server: %s opened pipe %q", c.remote, name)
 	return nt_status.NT_STATUS_SUCCESS
+}
+
+// pipePeer identifies a client machine across authenticated SMB2 sessions
+// using the machine GUID from NEGOTIATE (MS-SMB2 3.3.1.7) and the TCP peer.
+// Without a machine identity, only opens on the same SMB session can join.
+func (c *Connection) pipePeer(session *Session) string {
+	if session == nil {
+		return ""
+	}
+	if !session.IsGuest && !session.IsAnonymous &&
+		c.dialect >= dialects.SMB2_DIALECT_2_1_0 && c.clientGUID != ([16]byte{}) {
+		if addr, ok := c.remote.(*net.TCPAddr); ok && len(addr.IP) != 0 {
+			return fmt.Sprintf("smb2:%x:%s", c.clientGUID, addr.IP)
+		}
+	}
+	return fmt.Sprintf("smb2-session:%p", session)
 }
 
 // readPipe answers a READ on a pipe handle with the next part of the current
