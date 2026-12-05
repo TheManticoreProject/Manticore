@@ -2,7 +2,9 @@ package nbns
 
 import (
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -286,7 +288,8 @@ func (n *NetBIOSNameServer) MarkNameConflict(name string, scopeID string) error 
 }
 
 // NameTable returns a snapshot of the currently registered names as NODE_NAME
-// entries for a NODE STATUS RESPONSE (RFC 1002 4.2.18). Each entry carries the
+// entries for a NODE STATUS RESPONSE (RFC 1002 4.2.18), sorted by registration
+// key so repeated replies preserve the order. Each entry carries the
 // record's base name and NAME_FLAGS derived from the record: the G bit reflects
 // a group name, ACT reflects an active registration and CNF a name in conflict.
 // The owner-node-type (ONT) bits are left at 0 (B node). The name table does not
@@ -298,7 +301,8 @@ func (n *NetBIOSNameServer) NameTable() []NodeName {
 	defer n.mu.RUnlock()
 
 	entries := make([]NodeName, 0, len(n.names))
-	for _, record := range n.names {
+	for _, key := range slices.Sorted(maps.Keys(n.names)) {
+		record := n.names[key]
 		// Recover the 16-byte NetBIOS form so the trailing suffix byte, if the
 		// caller embedded one, becomes the NODE_NAME suffix; a shorter base name
 		// yields a space-padded suffix.
