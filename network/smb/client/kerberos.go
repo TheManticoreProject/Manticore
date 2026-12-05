@@ -39,20 +39,23 @@ func (c *Client) LoginKerberos(creds *credentials.Credentials, opts KerberosOpti
 	if creds == nil {
 		return fmt.Errorf("kerberos login requires credentials but none were provided")
 	}
-	kc, err := newKerberosClient(creds, opts.KDCHost)
-	if err != nil {
-		return err
-	}
 	spn := opts.SPN
 	if spn == "" {
 		spn = "cifs/" + c.host
+	}
+	kc, spn, err := newKerberosClient(creds, opts.KDCHost, spn)
+	if err != nil {
+		return err
 	}
 	return c.backend.LoginKerberos(kc, spn)
 }
 
 // newKerberosClient builds the native Kerberos client LoginKerberos
-// authenticates with, from the first secret creds holds.
-func newKerberosClient(creds *credentials.Credentials, kdcHost string) (*kerberos.KerberosClient, error) {
+// authenticates with, from the first secret creds holds. reqSPN is the service
+// principal the caller intends to target; the returned SPN is normally reqSPN,
+// but when a ccache supplies a ready service ticket (see loadCCache) it is that
+// ticket's own SPN, so the SPNEGO exchange presents the ticket verbatim.
+func newKerberosClient(creds *credentials.Credentials, kdcHost, reqSPN string) (*kerberos.KerberosClient, string, error) {
 	// The domain of SMB credentials is a Windows domain name, which is
 	// case-insensitive; its Kerberos realm is the upper-case DNS domain name
 	// (as impacket and the Windows client form it), and the KDC replies with
@@ -61,38 +64,72 @@ func newKerberosClient(creds *credentials.Credentials, kdcHost string) (*kerbero
 
 	switch {
 	case creds.GetCCache() != "":
-		if err := kc.LoadTGTFromCCacheFile(creds.GetCCache()); err != nil {
-			return nil, fmt.Errorf("kerberos: cannot load the TGT from ccache %q: %w", creds.GetCCache(), err)
+		spn, err := loadCCache(kc, creds.GetCCache(), reqSPN)
+		if err != nil {
+			return nil, "", err
 		}
+		return kc, spn, nil
 	case creds.GetKirbi() != "":
 		if err := kc.LoadTGTFromKirbiFile(creds.GetKirbi()); err != nil {
-			return nil, fmt.Errorf("kerberos: cannot load the TGT from %q: %w", creds.GetKirbi(), err)
+			return nil, "", fmt.Errorf("kerberos: cannot load the TGT from %q: %w", creds.GetKirbi(), err)
 		}
 	case creds.GetKeytab() != "":
 		kt, err := keytab.Load(creds.GetKeytab())
 		if err != nil {
-			return nil, fmt.Errorf("kerberos: cannot read keytab %q: %w", creds.GetKeytab(), err)
+			return nil, "", fmt.Errorf("kerberos: cannot read keytab %q: %w", creds.GetKeytab(), err)
 		}
 		if err := kc.WithKeytab(kt, 0); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 	case creds.GetAESKey() != "":
 		if err := kc.WithAESKey(creds.GetAESKey()); err != nil {
-			return nil, fmt.Errorf("kerberos: invalid AES key: %w", err)
+			return nil, "", fmt.Errorf("kerberos: invalid AES key: %w", err)
 		}
 	case creds.GetNTHash() != "":
 		if err := kc.WithNTHash(creds.GetNTHash()); err != nil {
-			return nil, fmt.Errorf("kerberos: invalid NT hash: %w", err)
+			return nil, "", fmt.Errorf("kerberos: invalid NT hash: %w", err)
 		}
 	case creds.GetPassword() != "":
 		kc.WithPassword(creds.GetPassword())
 	default:
 		if os.Getenv("KRB5CCNAME") == "" {
-			return nil, fmt.Errorf("kerberos: no secret to authenticate with: provide a password, NT hash, AES key, keytab, ccache or kirbi, or set KRB5CCNAME")
+			return nil, "", fmt.Errorf("kerberos: no secret to authenticate with: provide a password, NT hash, AES key, keytab, ccache or kirbi, or set KRB5CCNAME")
 		}
 		if err := kc.LoadTGTFromCCacheEnv(); err != nil {
-			return nil, fmt.Errorf("kerberos: cannot load the TGT from KRB5CCNAME: %w", err)
+			return nil, "", fmt.Errorf("kerberos: cannot load the TGT from KRB5CCNAME: %w", err)
 		}
 	}
-	return kc, nil
+	return kc, reqSPN, nil
+}
+
+// loadCCache wires a ccache into kc for pass-the-ticket and returns the SPN the
+// SPNEGO exchange should target. A ccache may hold a ready service ticket
+// (e.g. produced by getST/pyGPOAbuse) instead of a TGT; when so, that ticket is
+// used directly (no TGT, no KDC round-trip, like impacket) and its own SPN is
+// returned so the preloaded ticket is the one presented. Otherwise the TGT is
+// loaded and reqSPN is kept (the service ticket is then obtained via GetTGS).
+func loadCCache(kc *kerberos.KerberosClient, path, reqSPN string) (string, error) {
+	// serviceTicketFromCCache with spn "" returns the first real (non-config)
+	// credential; use it directly when it is a service ticket rather than a TGT.
+	if st, err := kerberos.LoadServiceTicketFromCCacheFile(path, ""); err == nil {
+		if spn, ok := ccacheServiceSPN(st); ok {
+			if err := kc.LoadServiceTicket(st); err != nil {
+				return "", fmt.Errorf("kerberos: cannot load the service ticket from ccache %q: %w", path, err)
+			}
+			return spn, nil
+		}
+	}
+	if err := kc.LoadTGTFromCCacheFile(path); err != nil {
+		return "", fmt.Errorf("kerberos: cannot load the TGT from ccache %q: %w", path, err)
+	}
+	return reqSPN, nil
+}
+
+// ccacheServiceSPN reports whether st is a usable service ticket (a well-formed
+// service principal that is not a krbtgt TGT) and, if so, its "service/host" SPN.
+func ccacheServiceSPN(st *kerberos.ServiceTicket) (string, bool) {
+	if st == nil || len(st.SName.NameString) < 2 || strings.EqualFold(st.SName.NameString[0], "krbtgt") {
+		return "", false
+	}
+	return st.SName.NameString[0] + "/" + st.SName.NameString[1], true
 }
