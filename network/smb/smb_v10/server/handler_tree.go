@@ -22,6 +22,7 @@ const nativeFileSystemName = "exFAT"
 
 const (
 	treeConnectExtendedResponse = 0x0008 // MS-SMB 2.2.4.7.1
+	treeConnectSearchBits       = 0x0001 // MS-CIFS 3.3.5.45
 	treeConnectAllAccess        = 0x001f01ff
 	treeConnectReadAccess       = 0x001200a9
 )
@@ -75,6 +76,7 @@ func handleTreeConnectAndx(conn *Connection, w ResponseWriter, req *message.Mess
 	// which the response structure's own documentation notes.
 	response.Service = []types.UCHAR(string(share.Type))
 	if share.Type == ShareTypeDisk {
+		response.OptionalSupport |= treeConnectSearchBits
 		response.NativeFileSystem = encodeNativeString(nativeFileSystemName, unicode)
 	} else {
 		// A resource with no file system behind it reports the empty string.

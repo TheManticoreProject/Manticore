@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/binary"
+	"slices"
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -21,6 +22,15 @@ const (
 	// a resume key the client supplies.
 	findContinueFromLast = 0x0008
 )
+
+// matchesDirectorySearch applies the inclusive and exclusive attribute masks
+// independently (MS-CIFS 2.2.1.2.4 and 3.3.5.58.3).
+func matchesDirectorySearch(attr FileAttr, searchAttributes uint16) bool {
+	const exclusiveAttributes = smbFileAttributeReadOnly | smbFileAttributeHidden |
+		smbFileAttributeSystem | smbFileAttributeDirectory | smbFileAttributeArchive
+	required := (searchAttributes >> 8) & exclusiveAttributes
+	return matchesSearchAttributes(attr, searchAttributes) && legacyAttributesFor(attr)&required == required
+}
 
 // Search is a directory enumeration in progress.
 //
@@ -91,6 +101,7 @@ func handleFindFirst2(conn *Connection, req *message.Message, reassembly *transa
 		return nil, nil, status
 	}
 
+	searchAttributes := binary.LittleEndian.Uint16(parameters[0:2])
 	searchCount := int(binary.LittleEndian.Uint16(parameters[2:4]))
 	flags := binary.LittleEndian.Uint16(parameters[4:6])
 	informationLevel := binary.LittleEndian.Uint16(parameters[6:8])
@@ -132,6 +143,9 @@ func handleFindFirst2(conn *Connection, req *message.Message, reassembly *transa
 	// clients rely on them to recognise a directory. They are synthesised rather
 	// than expected from a backend, since a backend has no reason to invent them.
 	entries = append(dotEntries(tree, directory), entries...)
+	entries = slices.DeleteFunc(entries, func(entry DirEntry) bool {
+		return !matchesDirectorySearch(entry.Attr, searchAttributes)
+	})
 
 	sid, err := conn.sids.Allocate()
 	if err != nil {
