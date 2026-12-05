@@ -3,6 +3,7 @@ package dns
 import (
 	"context"
 	"net"
+	"net/netip"
 	"strings"
 	"time"
 )
@@ -26,7 +27,7 @@ func DNSLookup(hostname string, dnsServer string) []string {
 // DNSLookupWithError is DNSLookup that also returns the resolver's error, so a
 // failure (no answer from the server, NXDOMAIN, SERVFAIL) can be told apart from
 // a successful lookup. The error is a *net.DNSError when the resolver produced
-// one.
+// one. Hostnames are queried as absolute names on the chosen DNS server.
 //
 // Parameters:
 // - hostname: A string representing the hostname or FQDN to be resolved.
@@ -37,6 +38,11 @@ func DNSLookup(hostname string, dnsServer string) []string {
 // - The resolver's error, or nil.
 func DNSLookupWithError(hostname string, dnsServer string) ([]string, error) {
 	dnsServer = dnsServerAddress(dnsServer)
+	if hostname != "" && !strings.HasSuffix(hostname, ".") {
+		if _, err := netip.ParseAddr(hostname); err != nil {
+			hostname += "."
+		}
+	}
 
 	r := &net.Resolver{
 		PreferGo: true,

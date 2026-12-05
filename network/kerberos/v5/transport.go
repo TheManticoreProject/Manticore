@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"time"
 )
@@ -138,10 +139,13 @@ func resolveKDCAddrsContext(ctx context.Context, resolver *net.Resolver, host st
 	if ip := net.ParseIP(host); ip != nil {
 		return []string{host}, nil
 	}
+	queryHost := host
 	if resolver == nil {
 		resolver = net.DefaultResolver
+	} else if _, err := netip.ParseAddr(host); err != nil {
+		queryHost = absoluteDNSName(host)
 	}
-	ipAddrs, err := resolver.LookupIPAddr(ctx, host)
+	ipAddrs, err := resolver.LookupIPAddr(ctx, queryHost)
 	if err != nil {
 		return nil, fmt.Errorf("kerberos: resolve KDC host %q: %w", host, err)
 	}
