@@ -51,6 +51,8 @@ const defaultMaxRawSize = 65536
 // without being told it can, so advertising it changes nothing about what is
 // answered — but a client that checks first would otherwise take the long way
 // round to information the server already has.
+// CAP_LWIO advertises the I/O control path served by NT_TRANSACT_IOCTL
+// ([MS-SMB] section 2.2.4.5.2.1).
 const serverCapabilities = capabilities.CAP_UNICODE |
 	capabilities.CAP_LARGE_FILES |
 	capabilities.CAP_NT_SMBS |
@@ -61,6 +63,7 @@ const serverCapabilities = capabilities.CAP_UNICODE |
 	capabilities.CAP_LARGE_WRITEX |
 	capabilities.CAP_LEVEL_II_OPLOCKS |
 	capabilities.CAP_INFOLEVEL_PASSTHROUGH |
+	capabilities.CAP_LWIO |
 	capabilities.CAP_EXTENDED_SECURITY
 
 // serverTimeZoneBias returns the SMB_COM_NEGOTIATE ServerTimeZone for the given
