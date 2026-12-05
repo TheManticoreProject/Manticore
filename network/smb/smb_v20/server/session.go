@@ -187,6 +187,8 @@ func (c *Connection) finishNTLM(session *Session, token []byte) ([]byte, *identi
 // acceptKerberos verifies a Kerberos AP-REQ, which completes in one leg.
 func (c *Connection) acceptKerberos(init *spnego.NegTokenInit) ([]byte, *identity, nt_status.NT_STATUS) {
 	options := *c.server.config.Kerberos
+	// SMB uses the AP-REP subkey for mutual AES authentication (MS-KILE 3.1.1.2).
+	options.MintAESSubkey = true
 	if addr, ok := c.remote.(*net.TCPAddr); ok {
 		options.ClientAddress = addr.IP
 	}
