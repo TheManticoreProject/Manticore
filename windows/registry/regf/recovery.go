@@ -12,20 +12,23 @@ import (
 //
 // The walk is defensive against malformed input: it stops a bin (or the whole walk) on an
 // invalid HBIN header, a zero or sub-minimal cell size, or any size that would run past
-// the bin or the file, rather than reading out of bounds or looping forever.
+// the bin. Reads are also bounded by the available bytes in the file.
 func (h *Hive) walkCells(visit func(offset uint32, allocated bool, content []byte) bool) {
-	total := int(h.baseBlock.HiveBinsDataSize)
-	binStart := 0
+	// File offsets and cell sizes come from separate 32-bit fields. Their sums
+	// must stay representable on 32-bit builds until the bounds checks run.
+	total := int64(h.baseBlock.HiveBinsDataSize)
+	fileSize := int64(len(h.data))
+	var binStart int64
 	for binStart < total {
 		hbinAbs := baseBlockSize + binStart
-		if hbinAbs+hbinHeaderSize > len(h.data) {
+		if hbinAbs+hbinHeaderSize > fileSize {
 			return
 		}
 		hb := NewHiveBin()
 		if _, err := hb.Unmarshal(h.data[hbinAbs:]); err != nil {
 			return // not a hive bin: stop walking
 		}
-		binSize := int(hb.Size)
+		binSize := int64(hb.Size)
 		if binSize < hbinHeaderSize {
 			return
 		}
@@ -37,7 +40,7 @@ func (h *Hive) walkCells(visit func(offset uint32, allocated bool, content []byt
 		cellPos := binStart + hbinHeaderSize
 		for cellPos+4 <= binEnd {
 			sizeAbs := baseBlockSize + cellPos
-			if sizeAbs+4 > len(h.data) {
+			if sizeAbs+4 > fileSize {
 				break
 			}
 			raw := int32(binary.LittleEndian.Uint32(h.data[sizeAbs : sizeAbs+4]))
@@ -45,17 +48,14 @@ func (h *Hive) walkCells(visit func(offset uint32, allocated bool, content []byt
 				break // free-space terminator / zero padding
 			}
 			allocated := raw < 0
-			cellSize := int(raw)
+			cellSize := int64(raw)
 			if allocated {
-				cellSize = int(-raw)
+				cellSize = -cellSize
 			}
 			if cellSize < 4 || cellPos+cellSize > binEnd {
 				break
 			}
-			contentEnd := sizeAbs + cellSize
-			if contentEnd > len(h.data) {
-				contentEnd = len(h.data)
-			}
+			contentEnd := min(sizeAbs+cellSize, fileSize)
 			if !visit(uint32(cellPos), allocated, h.data[sizeAbs+4:contentEnd]) {
 				return
 			}
