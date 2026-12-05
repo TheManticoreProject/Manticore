@@ -249,7 +249,7 @@ func (c *Connection) preNTSearch(
 	skipped := 0
 
 	for position < len(found) && len(entries) < maxCount {
-		attr := found[position].Attr
+		attr := found[position].Attr.ForDirectoryListing()
 		position++
 		if !matchesDirectorySearch(attr, searchAttributes) {
 			continue

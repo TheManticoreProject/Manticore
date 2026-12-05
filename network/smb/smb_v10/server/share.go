@@ -140,6 +140,16 @@ type FileAttr struct {
 	Changed  time.Time
 }
 
+// ForDirectoryListing returns metadata for the entry's default data stream.
+// The storage used for a directory's index is visible through handle queries.
+func (attr FileAttr) ForDirectoryListing() FileAttr {
+	if attr.IsDir {
+		attr.Size = 0
+		attr.AllocationSize = 0
+	}
+	return attr
+}
+
 // AttrMask selects which fields of a FileAttr a SetAttr call applies, so that
 // setting one timestamp does not overwrite the others with zeroes.
 type AttrMask struct {
