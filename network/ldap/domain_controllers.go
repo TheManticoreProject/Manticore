@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/network/ldap/ldap_attributes"
+	goldap "github.com/go-ldap/ldap/v3"
 )
 
 // dnsLookupTimeout bounds each domain-controller hostname lookup so a broken
@@ -81,33 +83,72 @@ func (ldapSession *Session) GetDomainDNSServers() ([]string, error) {
 	return resolveDomainControllerHostnames(net.DefaultResolver, domainControllersMap, readOnlyDomainControllersMap), nil
 }
 
-// GetPrincipalDomainController retrieves the DNS hostname of the principal domain controller (PDC) for a given domain.
-// It constructs an LDAP query to search for the computer object that represents the PDC by using the primaryGroupID
-// attribute and the specified domain name.
-//
-// Parameters:
-// - domainName: A string representing the name of the domain for which the PDC is to be found.
-//
-// Returns:
-// - A string containing the DNS hostname of the principal domain controller. If no PDC is found, an empty string is returned.
+// GetPrincipalDomainController returns the DNS hostname of the PDC Emulator.
+// domainName is a DNS or NetBIOS domain name in the connected forest. An empty
+// name selects the server's default domain. The connection must be able to
+// read the selected domain naming context. If no PDC is found, it returns an
+// empty hostname.
 func (ldapSession *Session) GetPrincipalDomainController(domainName string) (string, error) {
-	// Constructing LDAP query to find the principal domain controller (PDC)
-	query := fmt.Sprintf("(&(objectClass=computer)(primaryGroupID=%d)(dnsHostName=*%s*))", ldap_attributes.RID_DOMAIN_GROUP_CONTROLLERS, domainName)
-	attributes := []string{"dnsHostName"}
+	domainDN, err := ldapSession.pdcDomainDN(domainName)
+	if err != nil || domainDN == "" {
+		return "", err
+	}
 
-	// Performing LDAP query
-	ldapResults, err := ldapSession.QueryWholeSubtree("", query, attributes)
+	// MS-ADCAP section 3.4.4.2.3.1.15 follows the domain's fSMORoleOwner
+	// reference to an nTDSDSA object, whose parent is the server object.
+	domains, err := ldapSession.QueryBaseObject(domainDN, "(objectClass=domainDNS)", []string{"fSMORoleOwner"})
 	if err != nil {
-		return "", fmt.Errorf("error querying LDAP: %w", err)
+		return "", fmt.Errorf("read PDC role owner for %q: %w", domainDN, err)
 	}
-
-	if len(ldapResults) == 0 {
+	if len(domains) == 0 {
 		return "", nil
-	} else {
-		// Extracting the DNS hostname of the PDC
-		pdcHostname := ldapResults[0].GetAttributeValue("dnsHostName")
-		return pdcHostname, nil
 	}
+	owner := domains[0].GetEqualFoldAttributeValue("fSMORoleOwner")
+	if owner == "" {
+		return "", nil
+	}
+	ownerDN, err := goldap.ParseDN(owner)
+	if err != nil || len(ownerDN.RDNs) < 2 {
+		return "", fmt.Errorf("invalid fSMORoleOwner distinguished name %q", owner)
+	}
+	serverDN := (&goldap.DN{RDNs: ownerDN.RDNs[1:]}).String()
+	servers, err := ldapSession.QueryBaseObject(serverDN, "(objectClass=server)", []string{"dnsHostName"})
+	if err != nil {
+		return "", fmt.Errorf("read PDC hostname for %q: %w", serverDN, err)
+	}
+	if len(servers) == 0 {
+		return "", nil
+	}
+	return servers[0].GetEqualFoldAttributeValue("dnsHostName"), nil
+}
+
+func (ldapSession *Session) pdcDomainDN(domainName string) (string, error) {
+	root, err := ldapSession.GetRootDSE()
+	if err != nil {
+		return "", err
+	}
+	if domainName == "" {
+		return root.GetEqualFoldAttributeValue("defaultNamingContext"), nil
+	}
+	configurationDN := root.GetEqualFoldAttributeValue("configurationNamingContext")
+	if configurationDN == "" {
+		return "", fmt.Errorf("RootDSE has no configurationNamingContext")
+	}
+	// Domain crossRefs have FLAG_CR_NTDS_DOMAIN (0x00000002) set. An
+	// explicitly disabled crossRef describes a domain that does not yet exist.
+	name := goldap.EscapeFilter(strings.TrimSuffix(domainName, "."))
+	filter := fmt.Sprintf("(&(objectClass=crossRef)(systemFlags:1.2.840.113556.1.4.803:=2)(!(enabled=FALSE))(|(dnsRoot=%s)(nETBIOSName=%s)))", name, name)
+	refs, err := ldapSession.QuerySingleLevel("CN=Partitions,"+configurationDN, filter, []string{"nCName"})
+	if err != nil {
+		return "", fmt.Errorf("find directory domain %q: %w", domainName, err)
+	}
+	if len(refs) > 1 {
+		return "", fmt.Errorf("multiple directory domains match %q", domainName)
+	}
+	if len(refs) == 0 {
+		return "", nil
+	}
+	return refs[0].GetEqualFoldAttributeValue("nCName"), nil
 }
 
 // GetAllDomainControllers retrieves a map of all domain controllers in the LDAP directory.
