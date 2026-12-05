@@ -4,8 +4,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
 
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message/commands/codes"
@@ -17,9 +18,9 @@ import (
 )
 
 // writeAndxOverhead is the space a WriteAndx request needs beyond its data: the
-// SMB header, the 28-byte parameter words of the 64-bit-offset form (OffsetHigh is
-// sent once the offset reaches 4 GiB) with their WordCount, the ByteCount and the
-// pad byte. Reserving it keeps a chunk inside the negotiated buffer at any offset.
+// SMB header, the 28-byte parameter words of the 64-bit-offset form with their
+// WordCount, the ByteCount and the pad byte. Reserving it keeps a chunk inside
+// the negotiated buffer at any offset.
 const writeAndxOverhead = header.SMB_HEADER_SIZE + 1 + 28 + 2 + 1
 
 // FID is an opaque file handle returned by the server for an open file or directory.
@@ -254,9 +255,8 @@ func (c *Client) ReadFile(fid FID, offset uint64, maxLen uint32) ([]byte, error)
 		cmd := commands.NewReadAndxRequest()
 		cmd.FID = types.USHORT(fid)
 		cmd.Offset = types.ULONG(uint32(absOffset))
-		// Carry the upper 32 bits of the file offset so reads past 4 GiB target the
-		// correct location. ReadAndxRequest emits the 0x0C (64-bit) form when OffsetHigh
-		// is non-zero; for offsets below 4 GiB this stays zero and the 0x0A form is used.
+		// MS-CIFS 2.2.4.42 prefers the 64-bit form with the NT LAN Manager dialect.
+		cmd.Use64BitOffset = c.Connection.SelectedDialect == dialects.DIALECT_NT_LM_0_12
 		cmd.OffsetHigh = types.ULONG(uint32(absOffset >> 32))
 		cmd.MaxCountOfBytesToReturn = types.USHORT(want)
 		cmd.MinCountOfBytesToReturn = types.USHORT(0)
@@ -353,8 +353,8 @@ func (c *Client) WriteFile(fid FID, offset uint64, data []byte) (int, error) {
 		cmd := commands.NewWriteAndxRequest()
 		cmd.FID = types.USHORT(fid)
 		cmd.Offset = types.ULONG(uint32(absOffset))
-		// Carry the upper 32 bits of the file offset so writes past 4 GiB land at the
-		// correct location instead of wrapping at 2^32.
+		// MS-CIFS 2.2.4.43 prefers the 64-bit form with the NT LAN Manager dialect.
+		cmd.Use64BitOffset = c.Connection.SelectedDialect == dialects.DIALECT_NT_LM_0_12
 		cmd.OffsetHigh = types.ULONG(uint32(absOffset >> 32))
 		cmd.Timeout = types.ULONG(0)
 		cmd.WriteMode = types.USHORT(0)

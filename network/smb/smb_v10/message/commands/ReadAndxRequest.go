@@ -53,6 +53,9 @@ type ReadAndxRequest struct {
 	// 32 bits of a 64-bit offset, measured in bytes, of where the read SHOULD start
 	// relative to the beginning of the file.
 	OffsetHigh types.ULONG
+
+	// Use64BitOffset selects the extended form even when OffsetHigh is zero.
+	Use64BitOffset bool
 }
 
 // NewReadAndxRequest creates a new ReadAndxRequest structure
@@ -150,7 +153,7 @@ func (c *ReadAndxRequest) Marshal() ([]byte, error) {
 
 	// Marshalling parameter OffsetHigh
 	// This field is optional and is only included when WordCount is 0x0C (64-bit offset).
-	if c.OffsetHigh != 0 {
+	if c.Use64BitOffset || c.OffsetHigh != 0 {
 		buf4 = make([]byte, 4)
 		binary.LittleEndian.PutUint32(buf4, uint32(c.OffsetHigh))
 		rawParametersContent = append(rawParametersContent, buf4...)
@@ -262,7 +265,9 @@ func (c *ReadAndxRequest) Unmarshal(rawData []byte) (int, error) {
 
 	// Unmarshalling parameter OffsetHigh
 	// This field is optional and is only present when WordCount is 0x0C (64-bit offset).
-	if c.GetParameters().WordCount == 0x0C {
+	c.Use64BitOffset = c.GetParameters().WordCount == 0x0C
+	c.OffsetHigh = 0
+	if c.Use64BitOffset {
 		if len(rawParametersContent) < offset+4 {
 			return offset, fmt.Errorf("rawParametersContent too short for OffsetHigh")
 		}

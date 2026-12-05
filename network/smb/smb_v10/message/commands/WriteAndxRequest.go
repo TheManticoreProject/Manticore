@@ -85,6 +85,9 @@ type WriteAndxRequest struct {
 	// start relative to the beginning of the file.
 	OffsetHigh types.ULONG
 
+	// Use64BitOffset selects the extended form even when OffsetHigh is zero.
+	Use64BitOffset bool
+
 	// Data
 
 	// Pad (1 byte): Padding byte that MUST be ignored.
@@ -113,13 +116,16 @@ func (c *WriteAndxRequest) SetChainOffset(offset int) {
 // header.
 //
 // The 64-bit-offset form carries OffsetHigh in its parameter block, which pushes
-// the data four bytes further out. Marshal emits that word only for a non-zero
-// OffsetHigh, so the same condition decides the offset.
+// the data four bytes further out. Use the same offset-width decision as Marshal.
 func (c *WriteAndxRequest) dataOffset() int {
-	if c.OffsetHigh != 0 {
+	if c.hasOffsetHigh() {
 		return writeAndxDataOffset64 + c.chainOffset
 	}
 	return writeAndxDataOffset + c.chainOffset
+}
+
+func (c *WriteAndxRequest) hasOffsetHigh() bool {
+	return c.Use64BitOffset || c.OffsetHigh != 0
 }
 
 // NewWriteAndxRequest creates a new WriteAndxRequest structure
@@ -252,7 +258,7 @@ func (c *WriteAndxRequest) Marshal() ([]byte, error) {
 	rawParametersContent = append(rawParametersContent, buf2...)
 
 	// Marshalling parameter OffsetHigh
-	if c.OffsetHigh != 0 {
+	if c.hasOffsetHigh() {
 		buf4 = make([]byte, 4)
 		binary.LittleEndian.PutUint32(buf4, uint32(c.OffsetHigh))
 		rawParametersContent = append(rawParametersContent, buf4...)
@@ -399,7 +405,9 @@ func (c *WriteAndxRequest) Unmarshal(rawData []byte) (int, error) {
 	offset += 2
 
 	// Unmarshalling parameter OffsetHigh
-	if c.GetParameters().WordCount == 0x0E {
+	c.Use64BitOffset = c.GetParameters().WordCount == 0x0E
+	c.OffsetHigh = 0
+	if c.Use64BitOffset {
 		if len(rawParametersContent) < offset+4 {
 			return offset, fmt.Errorf("rawParametersContent too short for OffsetHigh")
 		}
