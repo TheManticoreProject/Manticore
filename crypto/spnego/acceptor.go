@@ -2,6 +2,7 @@ package spnego
 
 import (
 	"bytes"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 
@@ -141,6 +142,10 @@ type AcceptContext struct {
 	// completionMIC is the acceptor's signature after verifying the initiator's
 	// SPNEGO mechanism-list MIC.
 	completionMIC []byte
+
+	// fallbackMechList is the DER offer when the acceptor selected NTLM after
+	// declining the initiator's first mechanism, before NTLM began.
+	fallbackMechList []byte
 }
 
 // NewAcceptContext creates an acceptor advertising the given identity.
@@ -174,6 +179,30 @@ func NewAcceptContext(targetName string, targetType challenge.TargetType, target
 //   - The SPNEGO token carrying the CHALLENGE
 //   - An error if the client's token cannot be answered
 func (ctx *AcceptContext) AcceptNegotiateToken(token []byte) ([]byte, error) {
+	return ctx.acceptNegotiateToken(token, NtlmOID)
+}
+
+// ContinueNegotiateToken answers a NegTokenResp carrying an NTLM NEGOTIATE
+// after the acceptor selected NTLM in an earlier reply. The original offer is
+// used to verify the MIC, and the challenge omits the already reported mechanism.
+func (ctx *AcceptContext) ContinueNegotiateToken(token []byte, originalOffer []asn1.ObjectIdentifier) ([]byte, error) {
+	var blob SecurityBlob
+	if _, err := blob.Unmarshal(token); err != nil {
+		return nil, fmt.Errorf("spnego: expected a negotiation continuation: %w", err)
+	}
+	mechList, err := MarshalMechTypeList(originalOffer)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := ctx.acceptNegotiateToken(token, nil)
+	if err != nil {
+		return nil, err
+	}
+	ctx.fallbackMechList = mechList
+	return reply, nil
+}
+
+func (ctx *AcceptContext) acceptNegotiateToken(token []byte, mechanism asn1.ObjectIdentifier) ([]byte, error) {
 	inner, err := extractNTLMMessage(token)
 	if err != nil {
 		return nil, fmt.Errorf("failed to extract the NTLM NEGOTIATE message: %v", err)
@@ -239,9 +268,9 @@ func (ctx *AcceptContext) AcceptNegotiateToken(token []byte) ([]byte, error) {
 	}
 	ctx.ChallengeMessageBytes = challengeBytes
 
-	// The CHALLENGE is a continuation token: a NegTokenResp naming the mechanism
-	// and reporting that more messages are expected, wrapped in a SecurityBlob.
-	negTokenResp := NewNegTokenResp(NegStateAcceptIncomplete, NtlmOID, challengeBytes)
+	// The CHALLENGE reports that more messages are expected. The mechanism is
+	// included when this is the server's first reply.
+	negTokenResp := NewNegTokenResp(NegStateAcceptIncomplete, mechanism, challengeBytes)
 	marshalledNegTokenResp, err := negTokenResp.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the NegTokenResp: %v", err)

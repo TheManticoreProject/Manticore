@@ -5,6 +5,7 @@ import (
 	"encoding/asn1"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -41,6 +42,9 @@ type Session struct {
 	preauthHash []byte
 	// ntlm is the NTLM exchange awaiting its AUTHENTICATE.
 	ntlm *spnego.AcceptContext
+	// ntlmFallback is the original offer while awaiting the NTLM NEGOTIATE
+	// after explicitly selecting NTLM as the alternative mechanism.
+	ntlmFallback []asn1.ObjectIdentifier
 
 	trees map[uint32]*Tree
 }
@@ -107,16 +111,23 @@ func (c *Connection) authenticate(session *Session, token []byte) ([]byte, *iden
 		return c.finishNTLM(session, token)
 	}
 
-	if init, err := spnego.ParseNegTokenInit(token); err == nil && len(init.MechToken) > 0 && !isNTLM(init.MechToken) {
-		if c.server.config.Kerberos != nil && len(init.MechTypes) > 0 {
-			return c.acceptKerberos(init)
+	if session.ntlmFallback == nil {
+		if init, err := spnego.ParseNegTokenInit(token); err == nil && len(init.MechToken) > 0 && !isNTLM(init.MechToken) {
+			if c.server.config.Kerberos != nil && len(init.MechTypes) > 0 {
+				return c.acceptKerberos(init)
+			}
+			if !slices.ContainsFunc(init.MechTypes, spnego.NtlmOID.Equal) || init.MechTypes[0].Equal(spnego.NtlmOID) {
+				return nil, nil, nt_status.NT_STATUS_LOGON_FAILURE
+			}
+			// RFC 4178 section 3.2 requires a MIC when choosing a different
+			// mechanism. Keep the offer until the selected mechanism starts.
+			redirect, err := completionToken(spnego.NegStateRequestMIC, spnego.NtlmOID, nil)
+			if err != nil {
+				return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
+			}
+			session.ntlmFallback = init.MechTypes
+			return redirect, nil, nt_status.NT_STATUS_MORE_PROCESSING_REQUIRED
 		}
-		// The optimistic token is for a mechanism not served: steer the client to NTLM.
-		redirect, err := completionToken(spnego.NegStateAcceptIncomplete, spnego.NtlmOID, nil)
-		if err != nil {
-			return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
-		}
-		return redirect, nil, nt_status.NT_STATUS_MORE_PROCESSING_REQUIRED
 	}
 
 	config := c.server.config
@@ -129,7 +140,13 @@ func (c *Connection) authenticate(session *Session, token []byte) ([]byte, *iden
 	if config.OnAcceptContext != nil {
 		config.OnAcceptContext(accept)
 	}
-	challengeToken, err := accept.AcceptNegotiateToken(token)
+	var challengeToken []byte
+	if session.ntlmFallback == nil {
+		challengeToken, err = accept.AcceptNegotiateToken(token)
+	} else {
+		challengeToken, err = accept.ContinueNegotiateToken(token, session.ntlmFallback)
+		session.ntlmFallback = nil
+	}
 	if err != nil {
 		logger.Debugf("SMB2 server: unusable NTLM NEGOTIATE from %s: %v", c.remote, err)
 		return nil, nil, nt_status.NT_STATUS_INVALID_PARAMETER
