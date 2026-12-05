@@ -153,6 +153,14 @@ func (h *PacketHandler) handleNameQuery(request *NBNSPacket, response *NBNSPacke
 		owners, nameType, ttl, err := h.nbns.QueryName(q.Name.Name, q.Name.ScopeID)
 		if err != nil {
 			response.Header.Flags |= RcodeNameError
+			if request.Header.Flags&(FlagBroadcast|FlagRecursion) == FlagRecursion &&
+				q.Type == QuestionTypeNB && q.Class == QuestionClassIn {
+				// RFC 1002 section 4.2.14 places a NULL RR after the zero
+				// section counts. RA stays clear for the local name table.
+				response.Header.Flags |= FlagRecursion
+				response.Answers = []NBNSResourceRecord{{Name: q.Name, Type: 0x000a, Class: QuestionClassIn}}
+				response.Header.Answers = 0
+			}
 			return
 		}
 
