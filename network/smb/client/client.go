@@ -67,7 +67,7 @@ func Dial(host string, port int, opts Options) (*Client, error) {
 // probe fails the attempt instead of blocking; the bound is lifted once the
 // dialect is established.
 func dialSMB2(ip net.IP, host string, port int, opts Options, offered []dialects.Dialect) (*Client, error) {
-	engine := smb2.NewFromTransport(opts.newTransport(), ip, port)
+	engine := smb2.NewFromTransport(opts.newTransport(host), ip, port)
 	engine.Connection.ServerName = host
 	offerDialects(engine, offered)
 	if opts.Workstation != "" {
@@ -100,7 +100,7 @@ func offerDialects(engine *smb2.Client, offered []dialects.Dialect) {
 // the bound is lifted once the dialect is established.
 func dialSMB1(ip net.IP, host string, port int, opts Options) (*Client, error) {
 	engine := smb1.NewClientUsingTCPTransport(ip, port)
-	engine.Transport = opts.newTransport()
+	engine.Transport = opts.newTransport(host)
 	if net.ParseIP(host) == nil {
 		engine.Connection.ServerName = host
 	}
