@@ -1,8 +1,11 @@
 package client
 
 import (
+	"net"
+	"strings"
 	"time"
 
+	"github.com/TheManticoreProject/Manticore/network/netbios/nbns"
 	"github.com/TheManticoreProject/Manticore/network/netbios/nbt"
 	"github.com/TheManticoreProject/Manticore/network/smb"
 	"github.com/TheManticoreProject/Manticore/network/smb/common/transport"
@@ -37,9 +40,10 @@ const (
 	TransportDirectTCP TransportKind = iota
 	// TransportNetBIOS is NetBIOS over TCP (RFC 1001/1002, [MS-CIFS] 2.1.1.2),
 	// conventionally on port 139. Connect performs the RFC 1002 session
-	// handshake, calling the server as "*SMBSERVER" (falling back to its
-	// NetBIOS name) with Options.Workstation as the calling name. SMB 3.1.1 is
-	// never offered over it ([MS-SMB2] 3.2.5.2).
+	// handshake, preferring a usable hostname label as the called name. It
+	// falls back to "*SMBSERVER" and then the server's discovered NetBIOS
+	// name. Options.Workstation supplies the calling name. SMB 3.1.1 is never
+	// offered over it ([MS-SMB2] 3.2.5.2).
 	TransportNetBIOS
 )
 
@@ -182,11 +186,29 @@ const (
 )
 
 // newTransport returns an unconnected transport of the kind o.Transport selects.
-func (o Options) newTransport() transport.Transport {
+func (o Options) newTransport(host string) transport.Transport {
 	if o.Transport == TransportNetBIOS {
 		t := nbt.NewNBTTransport()
 		t.SetCallingName(o.Workstation)
+		t.SetPreferredCalledName(netBIOSCalledHostName(host))
 		return t
 	}
 	return transport.NewTransport("tcp")
+}
+
+// netBIOSCalledHostName returns a DNS host label that fits a NetBIOS name.
+// The label is a hint, since a DNS alias may not match the NetBIOS name.
+func netBIOSCalledHostName(host string) string {
+	label, _, _ := strings.Cut(host, ".")
+	if net.ParseIP(host) != nil || len(label) == 0 || len(label) >= nbns.NetBIOSNameLength {
+		return ""
+	}
+	for _, char := range label {
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9', char == '-':
+		default:
+			return ""
+		}
+	}
+	return strings.ToUpper(label)
 }

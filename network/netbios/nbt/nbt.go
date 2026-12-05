@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	// DefaultCalledName is the wildcard NetBIOS server name that modern SMB
-	// servers answer to regardless of their configured machine name.
+	// DefaultCalledName is the generic NetBIOS server name that some SMB
+	// servers accept in place of their configured machine name.
 	DefaultCalledName = "*SMBSERVER"
 
 	// fallbackCallingName is the CALLING name used when the local hostname
@@ -55,8 +55,9 @@ type NBTTransport struct {
 	handshake bool
 	// calledName and callingName are the CALLED and CALLING NetBIOS names sent
 	// in the SESSION REQUEST.
-	calledName  string
-	callingName string
+	calledName          string
+	callingName         string
+	preferredCalledName string
 }
 
 // NewNBTTransport creates a new NetBIOS over TCP transport with the RFC 1002
@@ -98,6 +99,13 @@ func (n *NBTTransport) SetCalledName(name string) {
 	}
 }
 
+// SetPreferredCalledName supplies a name to try before the default wildcard.
+// Connect falls back to the wildcard if the peer refuses the preferred called
+// name. A specific SetCalledName override takes precedence.
+func (n *NBTTransport) SetPreferredCalledName(name string) {
+	n.preferredCalledName = name
+}
+
 // SetCallingName overrides the CALLING NetBIOS name sent in the SESSION REQUEST
 // (defaults to the local hostname). An empty value is ignored.
 func (n *NBTTransport) SetCallingName(name string) {
@@ -119,7 +127,11 @@ func (n *NBTTransport) Connect(ipaddr net.IP, port int) error {
 	}
 
 	if n.handshake {
-		if err := n.EstablishSession(n.calledName, n.callingName); err != nil {
+		calledName, fallback := n.calledName, ""
+		if calledName == DefaultCalledName && n.preferredCalledName != "" && n.preferredCalledName != calledName {
+			calledName, fallback = n.preferredCalledName, calledName
+		}
+		if err := n.establishSession(calledName, n.callingName, fallback); err != nil {
 			n.Close()
 			return err
 		}
@@ -158,6 +170,10 @@ func (n *NBTTransport) dial(ipaddr net.IP, port int) error {
 // RETARGET SESSION RESPONSE (0x84) re-dials the advertised IP/port and retries,
 // up to maxRetargets times.
 func (n *NBTTransport) EstablishSession(calledName, callingName string) error {
+	return n.establishSession(calledName, callingName, "")
+}
+
+func (n *NBTTransport) establishSession(calledName, callingName, fallback string) error {
 	if !n.IsConnected() {
 		return fmt.Errorf("not connected")
 	}
@@ -187,25 +203,27 @@ func (n *NBTTransport) EstablishSession(calledName, callingName string) error {
 				return fmt.Errorf("malformed NEGATIVE SESSION RESPONSE: missing error code")
 			}
 			code := netbios.NEGATIVE_SESSION_ERROR(body[0])
-			// A server that does not answer to the "*SMBSERVER" wildcard often
-			// still listens on its real machine name. When the wildcard is
-			// refused, resolve the host's File Server Service (<20>) name via a
-			// NODE STATUS query and retry once against it.
-			if !triedDiscovery && isWildcardCalledName(calledName) &&
-				(code == netbios.NEGATIVE_SESSION_NOT_LISTENING_ON_CALLED_NAME ||
-					code == netbios.NEGATIVE_SESSION_CALLED_NAME_NOT_PRESENT) {
+			if code != netbios.NEGATIVE_SESSION_NOT_LISTENING_ON_CALLED_NAME && code != netbios.NEGATIVE_SESSION_CALLED_NAME_NOT_PRESENT {
+				return code
+			}
+			remote, ok := n.conn.RemoteAddr().(*net.TCPAddr)
+			if !ok {
+				return code
+			}
+			retryName := fallback
+			fallback = ""
+			if retryName == "" && !triedDiscovery && isWildcardCalledName(calledName) {
+				// When the wildcard is refused, look up the host's File Server
+				// Service (<20>) name via NODE STATUS and retry against it once.
 				triedDiscovery = true
-				// The server closes the TCP connection after a NEGATIVE
-				// response, so capture the endpoint and reconnect before
-				// retrying against the discovered name.
-				if remote, ok := n.conn.RemoteAddr().(*net.TCPAddr); ok {
-					if discovered, derr := n.discoverServerName(); derr == nil && discovered != "" {
-						n.Close()
-						if derr := n.dial(remote.IP, remote.Port); derr == nil {
-							calledName = discovered
-							continue
-						}
-					}
+				retryName, _ = n.discoverServerName()
+			}
+			// A negative response closes the connection, so retry on a new one.
+			if retryName != "" {
+				n.Close()
+				if err := n.dial(remote.IP, remote.Port); err == nil {
+					calledName = retryName
+					continue
 				}
 			}
 			return code
