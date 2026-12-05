@@ -84,8 +84,8 @@ func (h *Hive) bumpSKRefCount(skOffset uint32, delta int) {
 // parent does not exist, the subkey already exists, or the parent's subkey list is an
 // index root (ri). The change is applied in memory; call Bytes or Save to finalize.
 func (h *Hive) CreateKey(parentPath, name string) error {
-	if h.data == nil {
-		return fmt.Errorf("regf: hive is closed")
+	if _, err := h.writableBinsEnd(); err != nil {
+		return err
 	}
 	parent, err := h.FindKey(parentPath)
 	if err != nil {
@@ -204,8 +204,8 @@ func sortSubkeyEntries(entries []subkeyEntry) {
 // (recursively freeing descendant keys, values, and their cells). It errors if the key is
 // not found or the parent's subkey list is an index root (ri).
 func (h *Hive) DeleteKey(parentPath, name string) error {
-	if h.data == nil {
-		return fmt.Errorf("regf: hive is closed")
+	if _, err := h.writableBinsEnd(); err != nil {
+		return err
 	}
 	parent, err := h.FindKey(parentPath)
 	if err != nil {
