@@ -12,6 +12,12 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/types"
 )
 
+const (
+	ntCreateExtendedWordCount = 0x2a
+	ntCreateExtendedWords     = 50
+	ntCreateExtendedParamsLen = 1 + 2*ntCreateExtendedWords
+)
+
 // NtCreateAndxResponse
 // Source: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cifs/32085986-b516-486c-abbb-0abbdf9f1909
 type NtCreateAndxResponse struct {
@@ -62,6 +68,10 @@ type NtCreateAndxResponse struct {
 	// This field is formatted as an SMB_NMPIPE_STATUS (section 2.2.1.3).
 	NMPipeStatus types.SMB_NMPIPE_STATUS
 
+	// FileStatusFlags occupies the same two bytes as NMPipeStatus on an
+	// extended disk response.
+	FileStatusFlags uint16
+
 	// Directory (1 byte): If the returned FID represents a directory, the server MUST set this value to a nonzero value (0x01 is commonly used).
 	// If the FID is not a directory, the server MUST set this value to 0x00 (FALSE).
 	Directory types.UCHAR
@@ -71,11 +81,7 @@ type NtCreateAndxResponse struct {
 	// When false, the base CIFS layout (WordCount 0x22) is produced and the fields below
 	// are absent; when true, the four extended fields below are appended.
 	//
-	// Note: [MS-SMB] says the extended response WordCount field SHOULD be 0x2A, but the
-	// extended Words block actually occupies 50 16-bit words (the four extra fields add
-	// 32 octets to the 68-octet base). This implementation emits the self-consistent
-	// WordCount (the parameters layer requires WordCount to equal the number of words),
-	// so the message round-trips correctly rather than reproducing the spec's fixed 0x2A.
+	// Windows sends WordCount 0x2a with 50 actual words (100 bytes).
 	Extended bool
 
 	// VolumeGUID (16 bytes): A GUID that uniquely identifies the volume on which the file
@@ -229,11 +235,15 @@ func (c *NtCreateAndxResponse) Marshal() ([]byte, error) {
 	rawParametersContent = append(rawParametersContent, buf2...)
 
 	// Marshalling parameter NMPipeStatus
-	bytesStream, err = c.NMPipeStatus.Marshal()
-	if err != nil {
-		return nil, err
+	if c.Extended && c.ResourceType == 0 && c.FileStatusFlags != 0 {
+		rawParametersContent = binary.LittleEndian.AppendUint16(rawParametersContent, c.FileStatusFlags)
+	} else {
+		bytesStream, err = c.NMPipeStatus.Marshal()
+		if err != nil {
+			return nil, err
+		}
+		rawParametersContent = append(rawParametersContent, bytesStream...)
 	}
-	rawParametersContent = append(rawParametersContent, bytesStream...)
 
 	// Marshalling parameter Directory
 	rawParametersContent = append(rawParametersContent, types.UCHAR(c.Directory))
@@ -265,6 +275,9 @@ func (c *NtCreateAndxResponse) Marshal() ([]byte, error) {
 	marshalledParameters, err := c.GetParameters().Marshal()
 	if err != nil {
 		return nil, err
+	}
+	if c.Extended {
+		marshalledParameters[0] = ntCreateExtendedWordCount
 	}
 	marshalledCommand = append(marshalledCommand, marshalledParameters...)
 
@@ -298,8 +311,19 @@ func (c *NtCreateAndxResponse) Unmarshal(rawData []byte) (int, error) {
 	}
 	offset := 0
 
-	// First unmarshal the two structures
-	bytesRead, err := c.GetParameters().Unmarshal(rawData)
+	// Normalize the extended response's advertised count for the generic
+	// parameter decoder. Parse ByteCount from the unchanged wire buffer.
+	rawParameters := rawData
+	if len(rawData) > 0 && rawData[0] == ntCreateExtendedWordCount {
+		if len(rawData) < ntCreateExtendedParamsLen+2 {
+			return 0, fmt.Errorf("truncated extended NT_CREATE_ANDX response")
+		}
+		var normalized [ntCreateExtendedParamsLen]byte
+		copy(normalized[:], rawData)
+		normalized[0] = ntCreateExtendedWords
+		rawParameters = normalized[:]
+	}
+	bytesRead, err := c.GetParameters().Unmarshal(rawParameters)
 	if err != nil {
 		return 0, err
 	}
@@ -309,6 +333,12 @@ func (c *NtCreateAndxResponse) Unmarshal(rawData []byte) (int, error) {
 		return 0, err
 	}
 	_ = c.GetData().GetBytes()
+	c.Extended = false
+	c.FileStatusFlags = 0
+	c.VolumeGUID = [16]byte{}
+	c.FileId = 0
+	c.MaximalAccessRights = 0
+	c.GuestMaximalAccessRights = 0
 
 	// If the parameters and data are empty, this is a response containing an error code in
 	// the SMB Header Status field
@@ -433,6 +463,9 @@ func (c *NtCreateAndxResponse) Unmarshal(rawData []byte) (int, error) {
 	// MaximalAccessRights (4), and GuestMaximalAccessRights (4).
 	if len(rawParametersContent) >= offset+32 {
 		c.Extended = true
+		if c.ResourceType == 0 {
+			c.FileStatusFlags = uint16(c.NMPipeStatus.ICount) | uint16(c.NMPipeStatus.Flags)<<8
+		}
 
 		copy(c.VolumeGUID[:], rawParametersContent[offset:offset+16])
 		offset += 16

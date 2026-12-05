@@ -37,12 +37,13 @@ func TestNtCreateAndxResponseBaseWordCount(t *testing.T) {
 
 // TestNtCreateAndxResponseExtended verifies the MS-SMB extended response form: the four
 // extended fields are appended in order (VolumeGUID, FileId, MaximalAccessRights,
-// GuestMaximalAccessRights), WordCount becomes 0x32 (50 words, self-consistent with the
-// 100-octet Words block), and the message round-trips.
+// GuestMaximalAccessRights), WordCount is 0x2a despite the 100-octet Words block,
+// and the message round-trips.
 func TestNtCreateAndxResponseExtended(t *testing.T) {
 	resp := commands.NewNtCreateAndxResponse()
 	resp.FID = types.USHORT(0x4321)
 	resp.Extended = true
+	resp.FileStatusFlags = 0x0007
 	resp.VolumeGUID = [16]byte{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f}
 	resp.FileId = 0x1122334455667788
 	resp.MaximalAccessRights = types.ULONG(0x001F01FF)
@@ -53,9 +54,9 @@ func TestNtCreateAndxResponseExtended(t *testing.T) {
 		t.Fatalf("Marshal failed: %v", err)
 	}
 
-	// WordCount = 50 words (0x32); Words block = 100 octets; ByteCount = 2 octets.
-	if marshalled[0] != 0x32 {
-		t.Errorf("extended WordCount: got 0x%02x, want 0x32", marshalled[0])
+	// WordCount = 42 (0x2a); Words block = 100 octets; ByteCount = 2 octets.
+	if marshalled[0] != 0x2a {
+		t.Errorf("extended WordCount: got 0x%02x, want 0x2a", marshalled[0])
 	}
 	if len(marshalled) != 1+100+2 {
 		t.Fatalf("extended length: got %d, want %d", len(marshalled), 1+100+2)
@@ -86,6 +87,9 @@ func TestNtCreateAndxResponseExtended(t *testing.T) {
 	if !out.Extended {
 		t.Fatalf("extended response not decoded as Extended")
 	}
+	if out.FileStatusFlags != 0x0007 {
+		t.Errorf("decoded disk status flags = %#04x, want 0x0007", out.FileStatusFlags)
+	}
 	if out.VolumeGUID != resp.VolumeGUID {
 		t.Errorf("VolumeGUID round trip: got % x, want % x", out.VolumeGUID, resp.VolumeGUID)
 	}
@@ -97,5 +101,14 @@ func TestNtCreateAndxResponseExtended(t *testing.T) {
 	}
 	if out.GuestMaximalAccessRights != resp.GuestMaximalAccessRights {
 		t.Errorf("GuestMaximalAccessRights round trip: got 0x%08x, want 0x%08x", out.GuestMaximalAccessRights, resp.GuestMaximalAccessRights)
+	}
+
+	// On a message-mode pipe the same two bytes carry pipe status.
+	binary.LittleEndian.PutUint16(marshalled[64:66], 2)
+	if _, err := out.Unmarshal(marshalled); err != nil {
+		t.Fatal(err)
+	}
+	if out.FileStatusFlags != 0 || out.NMPipeStatus.ICount != 7 {
+		t.Errorf("pipe union decoded as disk flags %#04x and instance count %d", out.FileStatusFlags, out.NMPipeStatus.ICount)
 	}
 }
