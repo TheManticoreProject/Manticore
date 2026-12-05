@@ -120,11 +120,9 @@ func (h *PacketHandler) isNodeStatusQuery(request *NBNSPacket) bool {
 }
 
 // handleNodeStatus answers a NODE STATUS REQUEST with the local name table (RFC
-// 1002 4.2.18): a single NBSTAT answer record whose RDATA lists every registered
-// name as a NODE_NAME entry (with NAME_FLAGS reflecting group/active/conflict)
-// followed by the STATISTICS block carrying the configured adapter MAC. The
-// answer echoes the request's question name (the reserved "*" wildcard), which
-// the label-sequence marshaller encodes directly.
+// 1002 4.2.18): a single NBSTAT answer record whose RDATA lists active names
+// in the scope of the request, followed by the STATISTICS block carrying the
+// configured adapter MAC.
 func (h *PacketHandler) handleNodeStatus(request *NBNSPacket, response *NBNSPacket) {
 	response.Header.Flags = FlagResponse | FlagAuthoritative
 
@@ -135,7 +133,7 @@ func (h *PacketHandler) handleNodeStatus(request *NBNSPacket, response *NBNSPack
 		name = &NetBIOSName{Name: "*"}
 	}
 
-	rdata := buildNodeStatusRData(h.nbns.NameTable(), h.nodeStatusMAC)
+	rdata := buildNodeStatusRData(h.nbns.nameTable(&name.ScopeID), h.nodeStatusMAC)
 	response.Answers = append(response.Answers, NBNSResourceRecord{
 		Name:     name,
 		Type:     QuestionTypeNBSTAT,
