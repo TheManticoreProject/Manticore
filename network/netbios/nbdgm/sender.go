@@ -29,8 +29,10 @@ type Sender struct {
 	SourceName Name
 
 	// SourceIP and SourcePort populate the datagram header's SOURCE_IP and
-	// SOURCE_PORT. SourceIP must be an IPv4 address. SourcePort is typically
-	// DefaultDatagramPort.
+	// SOURCE_PORT when building fragments. When sending, SourceIP must be a
+	// local unicast IPv4 address. A nonzero SourcePort selects the UDP
+	// source port. Zero prefers DefaultDatagramPort and uses an ephemeral
+	// port if the standard port is unavailable. The header carries the bound port.
 	SourceIP   net.IP
 	SourcePort uint16
 
@@ -73,8 +75,9 @@ func (s *Sender) SendBroadcast(destName Name, userData []byte) error {
 
 // sendDirect builds, fragments and transmits a DIRECT/BROADCAST datagram.
 func (s *Sender) sendDirect(msgType uint8, dest string, destName Name, userData []byte, broadcast bool) error {
-	if s.SourceIP.To4() == nil {
-		return fmt.Errorf("Sender.SourceIP must be an IPv4 address, got %v", s.SourceIP)
+	sourceIP, err := sourceIPv4(s.SourceIP)
+	if err != nil {
+		return err
 	}
 
 	addr, err := resolveDest(dest)
@@ -82,16 +85,26 @@ func (s *Sender) sendDirect(msgType uint8, dest string, destName Name, userData 
 		return err
 	}
 
-	fragments, err := s.Fragment(msgType, destName, userData)
+	local := &net.UDPAddr{IP: sourceIP, Port: int(s.SourcePort)}
+	if local.Port == 0 {
+		local.Port = DefaultDatagramPort
+	}
+	conn, err := net.ListenUDP("udp4", local)
+	if err != nil && s.SourcePort == 0 {
+		local.Port = 0
+		conn, err = net.ListenUDP("udp4", local)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to bind NetBIOS datagram source: %w", err)
+	}
+	defer conn.Close()
+
+	sender := *s
+	sender.SourcePort = uint16(conn.LocalAddr().(*net.UDPAddr).Port)
+	fragments, err := sender.Fragment(msgType, destName, userData)
 	if err != nil {
 		return err
 	}
-
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
-	if err != nil {
-		return fmt.Errorf("failed to open UDP socket: %w", err)
-	}
-	defer conn.Close()
 
 	if broadcast {
 		if err := enableBroadcast(conn); err != nil {
@@ -105,6 +118,38 @@ func (s *Sender) sendDirect(msgType uint8, dest string, destName Name, userData 
 		}
 	}
 	return nil
+}
+
+// sourceIPv4 rejects addresses the kernel may accept for receiving packets
+// while substituting a different unicast address when sending.
+func sourceIPv4(ip net.IP) (net.IP, error) {
+	ipv4 := ip.To4()
+	if ipv4 == nil || ipv4.IsUnspecified() || ipv4.IsMulticast() || ipv4.Equal(net.IPv4bcast) {
+		return nil, fmt.Errorf("Sender.SourceIP must be a unicast IPv4 address, got %v", ip)
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("failed to check NetBIOS datagram source against local subnets: %w", err)
+	}
+	for _, addr := range addrs {
+		subnet, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		prefix, bits := subnet.Mask.Size()
+		localIP := subnet.IP.To4()
+		if localIP == nil || bits != 32 || prefix >= 31 {
+			continue
+		}
+		var broadcast [net.IPv4len]byte
+		for i := range broadcast {
+			broadcast[i] = localIP[i] | ^subnet.Mask[i]
+		}
+		if ipv4.Equal(net.IP(broadcast[:])) {
+			return nil, fmt.Errorf("Sender.SourceIP must be a unicast IPv4 address, got subnet broadcast %v", ip)
+		}
+	}
+	return ipv4, nil
 }
 
 // Fragment builds the wire-form UDP payloads for a DIRECT/BROADCAST datagram,
