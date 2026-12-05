@@ -40,10 +40,10 @@ var ErrUnknownOpnum = errors.New("unknown opnum")
 // ErrBadStub reports a request stub the Service could not decode.
 var ErrBadStub = errors.New("request stub could not be decoded")
 
-// DefaultMaxFragment is the reply fragment size used before a bind has named
-// one, and when a bind names one too small to carry a PDU.
+// DefaultMaxFragment is the local limit for both fragment directions. It also
+// applies before a bind and when a proposal is too small to carry a PDU.
 //
-// 4280 is what Windows offers and what every client is prepared for.
+// 4280 is the Windows named-pipe RPC limit.
 const DefaultMaxFragment = 4280
 
 // minFragmentStub is the smallest stub a fragment may carry. A fragment size that
@@ -128,10 +128,11 @@ func (d *Dispatcher) OpenWithEndpoint(endpoint string) *Association {
 		endpoint = ""
 	}
 	return &Association{
-		dispatcher:  d,
-		endpoint:    endpoint,
-		contexts:    map[uint16]Service{},
-		maxFragment: DefaultMaxFragment,
+		dispatcher:      d,
+		endpoint:        endpoint,
+		contexts:        map[uint16]Service{},
+		maxXmitFragment: DefaultMaxFragment,
+		maxRecvFragment: DefaultMaxFragment,
 	}
 }
 
@@ -152,7 +153,7 @@ type Association struct {
 	// endpoint is the port specification supplied by the transport at open.
 	endpoint string
 
-	// mutex guards contexts and maxFragment.
+	// mutex guards association state.
 	mutex sync.Mutex
 
 	// handling serializes Handle. An authenticated association's security
@@ -168,8 +169,9 @@ type Association struct {
 	// negotiated under, not by the interface's own identifier.
 	contexts map[uint16]Service
 
-	// maxFragment is the largest reply fragment this client said it can receive.
-	maxFragment uint16
+	// Fragment limits are named from the server's perspective.
+	maxXmitFragment uint16
+	maxRecvFragment uint16
 
 	// partial is the request being reassembled from its fragments, or nil. The
 	// association does not multiplex calls, so at most one is in progress.
@@ -366,25 +368,15 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	// is still answered with an alter_context_resp carrying the per-context
 	// rejections, and the association and the contexts it already bound carry on
 	// unchanged.
-	var negotiated uint16
-	switch {
-	case len(bound) > 0:
-		negotiated = a.negotiate(bound, bind.MaxRecvFrag, altering, auth != nil || protected)
-	case altering:
-		logger.Debugf("rpcserver: no presentation context in the alter_context could be accepted")
-		negotiated = a.fragment()
-	default:
-		logger.Debugf("rpcserver: no presentation context in the bind could be accepted")
-		// The bind itself is well-formed, so report each context's provider
-		// rejection in a bind_ack. bind_nak is reserved for failures of the bind
-		// protocol as a whole (version, authentication, or malformed input).
-		negotiated = a.negotiate(bound, bind.MaxRecvFrag, false, auth != nil || protected)
+	if len(bound) == 0 {
+		logger.Debugf("rpcserver: no presentation context in %s could be accepted", header.PacketType)
 	}
+	xmit, recv := a.negotiate(bound, bind, altering, auth != nil)
 
 	ack := &pdu.BindAck{
 		Header:      pdu.NewHeader(pdu.PacketTypeBindAck, pdu.PFCFirstFrag|pdu.PFCLastFrag, header.CallID),
-		MaxXmitFrag: negotiated,
-		MaxRecvFrag: negotiated,
+		MaxXmitFrag: xmit,
+		MaxRecvFrag: recv,
 		// The association group is the client's when it named one, and 0x1234
 		// otherwise; the value is opaque and only has to be non-zero and stable.
 		AssocGroupID: assocGroup(bind.AssocGroupID),
@@ -693,35 +685,28 @@ func (a *Association) bindNak(callID uint32, reason uint16) ([]byte, error) {
 	return encoded, nil
 }
 
-// negotiate records what a bind established and returns the fragment size the
-// association will send at.
-//
-// Parameters:
-//   - bound: the contexts the bind accepted, by context identifier
-//   - requested: the client's max_recv_frag
-//   - altering: true for an alter_context, which adds to what is bound rather
-//     than replacing it
-//
-// Returns:
-//   - The fragment size replies will be framed at
-func (a *Association) negotiate(bound map[uint16]Service, requested uint16, altering, authenticated bool) uint16 {
+// negotiate records accepted contexts and returns the server's transmit and
+// receive fragment limits. An alter_context adds contexts without changing
+// the limits, as specified by C706 §12.6.4.1.
+func (a *Association) negotiate(bound map[uint16]Service, bind *pdu.Bind, altering, authenticated bool) (xmit, recv uint16) {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 
 	if !altering {
 		a.contexts = map[uint16]Service{}
+		// Each direction is limited by the sending and receiving peers' offers.
+		a.maxXmitFragment = negotiatedFragment(bind.MaxRecvFrag)
+		a.maxRecvFragment = negotiatedFragment(bind.MaxXmitFrag)
+		// Preserve the fallback for a reply size too small for the security
+		// trailer, signature and padding.
+		if authenticated && int(a.maxXmitFragment) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub+authOverhead {
+			a.maxXmitFragment = DefaultMaxFragment
+		}
 	}
 	for id, service := range bound {
 		a.contexts[id] = service
 	}
-	a.maxFragment = negotiatedFragment(requested)
-	// A protected fragment also carries padding, a sec_trailer and a signature;
-	// a size too small for them falls back like any other unusable size, so the
-	// bind_ack announces the size replies are really framed at.
-	if authenticated && int(a.maxFragment) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub+authOverhead {
-		a.maxFragment = DefaultMaxFragment
-	}
-	return a.maxFragment
+	return a.maxXmitFragment, a.maxRecvFragment
 }
 
 // serviceForContext returns the interface a presentation context names, or nil
@@ -736,7 +721,7 @@ func (a *Association) serviceForContext(contextID uint16) Service {
 func (a *Association) fragment() uint16 {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
-	return a.maxFragment
+	return a.maxXmitFragment
 }
 
 // Bound reports how many presentation contexts this association has negotiated.
@@ -813,7 +798,7 @@ func negotiatedFragment(requested uint16) uint16 {
 	if int(requested) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub {
 		return DefaultMaxFragment
 	}
-	return requested
+	return min(requested, DefaultMaxFragment)
 }
 
 // assocGroup echoes the client's association group, or invents one when it asked
