@@ -79,8 +79,8 @@ func (h *Hive) writeCellContent(offset uint32, data []byte) {
 }
 
 // allocateCell returns the offset of an allocated cell whose content area is at least
-// contentSize bytes. It first-fits an existing free cell (splitting off the remainder when
-// large enough), otherwise appends a new hive bin. The cell's content is zeroed.
+// contentSize bytes. It prefers an existing free cell, then tries adjacent free cells
+// in the same hive bin before appending a new bin. The cell's content is zeroed.
 func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 	if h.data == nil {
 		return 0, fmt.Errorf("regf: hive is closed")
@@ -89,6 +89,8 @@ func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 
 	found := uint32(nullCellOffset)
 	foundSize := 0
+	var runStart uint32
+	runSize := 0
 	h.walkCells(func(off uint32, allocated bool, content []byte) bool {
 		if allocated {
 			return true
@@ -97,6 +99,17 @@ func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 		if total >= need {
 			found, foundSize = off, total
 			return false // first fit
+		}
+		if found != nullCellOffset {
+			return true // keep looking for a single free cell that fits
+		}
+		// Allocated cells, hive-bin headers, and malformed cells break a run.
+		if runSize == 0 || uint64(runStart)+uint64(runSize) != uint64(off) {
+			runStart, runSize = off, 0
+		}
+		runSize += total
+		if runSize >= need {
+			found, foundSize = runStart, runSize
 		}
 		return true
 	})
@@ -107,8 +120,8 @@ func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 	return h.growForCell(need)
 }
 
-// claimFreeCell marks a free cell allocated, splitting off the remainder as a new free cell
-// when it is large enough to stand alone, and zeroes the allocated content.
+// claimFreeCell allocates space from a free cell or contiguous run of free cells. It
+// splits off any usable remainder as a free cell and zeroes the allocated content.
 func (h *Hive) claimFreeCell(offset uint32, total, need int) {
 	remainder := total - need
 	allocSize := need
@@ -157,8 +170,8 @@ func (h *Hive) growForCell(need int) (uint32, error) {
 	return cellOffset, nil
 }
 
-// freeCell marks the cell at offset as unallocated (positive size prefix). Adjacent free
-// cells are not coalesced.
+// freeCell marks the cell at offset as unallocated (positive size prefix). Its contents
+// stay available to the recovery scan until the space is reused.
 func (h *Hive) freeCell(offset uint32) {
 	if sz, ok := h.cellSizeAt(offset); ok && sz < 0 {
 		h.setCellSize(offset, -sz)
