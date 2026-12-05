@@ -26,6 +26,9 @@ type MemoryFileSystem struct {
 	// is the empty path and is always present.
 	entries map[string]*memoryEntry
 
+	// nextFileID is the last file ID assigned, guarded by mutex.
+	nextFileID uint64
+
 	// volume describes the storage reported to a client. Its TotalBytes is also
 	// the most file data the file system holds, all files together.
 	volume VolumeInfo
@@ -46,9 +49,10 @@ type MemoryFileSystem struct {
 
 // memoryEntry is one file or directory.
 type memoryEntry struct {
-	name  string
-	isDir bool
-	data  []byte
+	fileID uint64
+	name   string
+	isDir  bool
+	data   []byte
 
 	// links is the number of names the entry is reachable by. Its data is
 	// released from the volume's usage when the last one goes, and a handle
@@ -83,8 +87,9 @@ func NewMemoryFileSystem(label string) *MemoryFileSystem {
 	}
 	return &MemoryFileSystem{
 		entries: map[string]*memoryEntry{
-			"": {name: "", isDir: true, links: 1, created: now, accessed: now, modified: now, changed: now},
+			"": {fileID: 1, isDir: true, links: 1, created: now, accessed: now, modified: now, changed: now},
 		},
+		nextFileID: 1,
 		volume: VolumeInfo{
 			Label:                    label,
 			FileSystemName:           "exFAT",
@@ -147,7 +152,7 @@ func (fs *MemoryFileSystem) AddFile(path string, contents []byte) error {
 	stored := make([]byte, len(contents))
 	copy(stored, contents)
 	fs.entries[resolved] = &memoryEntry{
-		name: name, data: stored, links: 1,
+		fileID: fs.allocateFileID(), name: name, data: stored, links: 1,
 		created: now, accessed: now, modified: now, changed: now,
 	}
 	fs.used += int64(len(stored))
@@ -215,11 +220,17 @@ func (fs *MemoryFileSystem) makeDirectory(path string) error {
 	now := time.Now().UTC()
 	_, name := splitPath(path)
 	fs.entries[path] = &memoryEntry{
-		name: name, isDir: true, links: 1,
+		fileID: fs.allocateFileID(), name: name, isDir: true, links: 1,
 		created: now, accessed: now, modified: now, changed: now,
 	}
 	fs.watches.publish(path, changeAdded)
 	return nil
+}
+
+// allocateFileID assigns an ID to a new entry. The caller holds the lock.
+func (fs *MemoryFileSystem) allocateFileID() uint64 {
+	fs.nextFileID++
+	return fs.nextFileID
 }
 
 // attrOf renders an entry. The caller holds the lock.
@@ -227,6 +238,7 @@ func (e *memoryEntry) attr() FileAttr {
 	return FileAttr{
 		Name:           e.name,
 		IsDir:          e.isDir,
+		FileID:         e.fileID,
 		Size:           int64(len(e.data)),
 		AllocationSize: int64(len(e.data)),
 		ReadOnly:       e.readOnly,
@@ -291,7 +303,7 @@ func (fs *MemoryFileSystem) Open(path string, flags OpenFlags) (File, error) {
 
 	now := time.Now().UTC()
 	created := &memoryEntry{
-		name: name, isDir: flags.Directory, links: 1,
+		fileID: fs.allocateFileID(), name: name, isDir: flags.Directory, links: 1,
 		created: now, accessed: now, modified: now, changed: now,
 	}
 	fs.entries[path] = created
@@ -616,13 +628,16 @@ func (fs *MemoryFileSystem) ReadDir(path, pattern string) ([]DirEntry, error) {
 			continue
 		}
 		// Immediate children only.
-		if strings.Contains(strings.TrimPrefix(held, prefix), "/") {
+		name := strings.TrimPrefix(held, prefix)
+		if strings.Contains(name, "/") {
 			continue
 		}
-		if !matchPattern(pattern, entry.name) {
+		if !matchPattern(pattern, name) {
 			continue
 		}
-		listed = append(listed, DirEntry{Attr: entry.attr()})
+		attr := entry.attr()
+		attr.Name = name
+		listed = append(listed, DirEntry{Attr: attr})
 	}
 
 	// A stable order, since a map has none and a client enumerating twice should

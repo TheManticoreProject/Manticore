@@ -108,6 +108,11 @@ type FileAttr struct {
 	// IsDir reports whether the entry is a directory.
 	IsDir bool
 
+	// FileID identifies the entry within its volume. Zero means the backend
+	// does not support file IDs. All bits set means an ID was unavailable for
+	// this entry.
+	FileID uint64
+
 	// Size is the length in bytes, and AllocationSize the space reserved for it.
 	// A backend that does not distinguish the two reports the same value twice.
 	Size           int64
