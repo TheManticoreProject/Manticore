@@ -236,6 +236,10 @@ func (c *Client) completeAuth(bindAckFrag []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build authenticate: %w", err)
 	}
+	// The RPC NEGOTIATE does not request VERSION. Keep the Version slot
+	// zero-filled before the MIC as required by Windows RPC peers.
+	auth.NegotiateFlags &^= flags.NTLMSSP_NEGOTIATE_VERSION
+	auth.IncludeZeroVersion = true
 	// When the CHALLENGE carried an MsvAvTimestamp, the AUTHENTICATE announces a MIC
 	// in its MsvAvFlags and MUST carry one over NEGOTIATE||CHALLENGE||AUTHENTICATE
 	// (MS-NLMP 3.1.5.1.2); a zeroed MIC is rejected by the server.
