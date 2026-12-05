@@ -1,12 +1,14 @@
 package spnego
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/authenticate"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/challenge"
+	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
 )
 
@@ -96,6 +98,15 @@ func (ctx *AuthContext) processChallengeInnerTokenNTLM(innerToken []byte) ([]byt
 	if err != nil {
 		return nil, fmt.Errorf("failed to create NTLM AUTHENTICATE message: %v", err)
 	}
+
+	// Report only the session protection agreed to by both peers. The NTLM
+	// NEGOTIATE flags follow its 12-byte signature and message type.
+	const protection = flags.NTLMSSP_NEGOTIATE_SIGN | flags.NTLMSSP_NEGOTIATE_SEAL | flags.NTLMSSP_NEGOTIATE_ALWAYS_SIGN
+	selected := challenge.NegotiateFlags
+	if raw := ctx.NegotiateMessageBytes; len(raw) >= 16 {
+		selected &= flags.NegotiateFlags(binary.LittleEndian.Uint32(raw[12:16]))
+	}
+	ntlmAuth.NegotiateFlags &^= protection &^ selected
 
 	// Retain the derived session key so callers can use it as the SMB signing MAC key,
 	// and the flags it was negotiated under, which key the mechListMIC below.
