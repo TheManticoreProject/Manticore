@@ -262,7 +262,9 @@ func (c *KerberosClient) WithAESKeyForEType(hexKey string, etype int) error {
 // and for resolving KDC hostnames to A/AAAA addresses. Passing nil restores the
 // default (net.DefaultResolver). This lets a caller point Kerberos DNS at a
 // specific server (e.g. the domain controller) without altering system-wide
-// resolver configuration. Returns the client to allow fluent chaining.
+// resolver configuration. Names passed to a custom resolver are absolute, so
+// queries use the supplied names without applying the local search list.
+// Returns the client to allow fluent chaining.
 func (c *KerberosClient) WithResolver(r *net.Resolver) *KerberosClient {
 	c.resolver = r
 	return c
