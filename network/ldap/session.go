@@ -232,6 +232,7 @@ func (s *Session) kerberosSPNHostname() string {
 
 // Connect establishes a connection to the LDAP server. It supports both regular LDAP and LDAPS connections,
 // and can optionally use Kerberos for authentication.
+// Simple password binds require LDAPS.
 //
 // Returns:
 //
@@ -251,6 +252,11 @@ func (s *Session) kerberosSPNHostname() string {
 //		logger.Warn(fmt.Sprintf("Error connecting to LDAP server: %s", err))
 //	}
 func (s *Session) Connect() (bool, error) {
+	if !s.useldaps && !s.usekerberos && s.credentials != nil &&
+		!s.credentials.CanPassTheHash() && s.credentials.GetPassword() != "" {
+		return false, fmt.Errorf("simple LDAP password bind requires TLS (use LDAPS or select Kerberos authentication)")
+	}
+
 	var err error
 
 	// Dial the transport ourselves and interpose a SASL wrapper connection so a
@@ -323,7 +329,6 @@ func (s *Session) Connect() (bool, error) {
 			sc.activate(cipher)
 		}
 	} else {
-		// Use NTLM authentification or null auth
 		if s.credentials.CanPassTheHash() {
 			// Bind with Pass the NT Hash using an NTLMSSP bind keyed on the NT hash,
 			// not a cleartext simple bind keyed on the password. The native NTLM
@@ -348,7 +353,7 @@ func (s *Session) Connect() (bool, error) {
 				return false, fmt.Errorf("error binding with Pass the NT Hash: %w", err)
 			}
 		} else if len(s.credentials.GetPassword()) > 0 {
-			// Binding with credentials
+			// Bind with a password over the TLS-protected connection.
 			err = ldapConnection.Bind(fmt.Sprintf("%s@%s", s.credentials.GetUsername(), s.credentials.GetDomain()), s.credentials.GetPassword())
 			if err != nil {
 				ldapConnection.Close()
