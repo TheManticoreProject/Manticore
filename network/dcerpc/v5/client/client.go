@@ -212,15 +212,12 @@ func (c *Client) EnableConcurrentMultiplexing() { c.proposeConcMpx = true }
 // proposed it via EnableConcurrentMultiplexing.
 func (c *Client) ConcurrentMultiplexingSupported() bool { return c.concMpxAcked }
 
-// EnableHeaderSigning makes Bind offer header signing by setting
-// PFC_SUPPORT_HEADER_SIGN in the bind's pfc_flags ([MS-RPCE] 2.2.2.3). The server
+// EnableHeaderSigning requests PFC_SUPPORT_HEADER_SIGN on Bind. The server
 // indicates support by echoing the flag in its bind_ack, which
-// HeaderSigningSupported then reports. It must be called before Bind. A server
-// configured to require header signing refuses protected calls from a client that
-// does not offer it. The authenticated request/response path already includes the
-// PDU header in the signed region (the NTLM signature covers the whole PDU minus
-// the auth_value), so negotiating this flag does not change which bytes are signed;
-// it advertises the capability the server may require.
+// HeaderSigningSupported then reports. Call this before Bind, and use it with
+// providers that authenticate the header and security trailer. Native NTLM
+// already offers the flag at integrity and privacy. Native Kerberos protects
+// only the stub and omits the flag even when requested.
 func (c *Client) EnableHeaderSigning() { c.proposeHeaderSign = true }
 
 // HeaderSigningSupported reports whether the server acknowledged a header-signing
@@ -287,6 +284,11 @@ func (c *Client) Bind(abstractSyntax syntax.SyntaxID) error {
 	// Native NTLM already protects the header and trailer with the stub.
 	offerHeaderSign := c.proposeHeaderSign ||
 		(c.authType == pdu.AuthTypeNTLMSSP && c.creds != nil && c.authLevel >= pdu.AuthLevelPktIntegrity)
+	// Native Kerberos protects only the stub. An NTLM bind establishes its own
+	// security context, even if a different provider was previously configured.
+	if _, nativeKerberos := c.sec.(*kerberosSecurityContext); nativeKerberos && c.authType != pdu.AuthTypeNTLMSSP {
+		offerHeaderSign = false
+	}
 	if offerHeaderSign {
 		bindFlags |= pdu.PFCSupportHeaderSign
 	}
