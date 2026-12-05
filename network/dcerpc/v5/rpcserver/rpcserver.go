@@ -3,7 +3,10 @@ package rpcserver
 import (
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -111,8 +114,22 @@ func (d *Dispatcher) Services() []Service {
 // Returns:
 //   - A new association, with no presentation context bound yet
 func (d *Dispatcher) Open() *Association {
+	return d.OpenWithEndpoint("")
+}
+
+// OpenWithEndpoint starts an association whose bind acknowledgment advertises
+// the primary endpoint as its secondary address (MS-RPCE section 3.3.1.5.5).
+// Examples are a named pipe such as \PIPE\srvsvc and a TCP port such as "135".
+// Empty or unrepresentable endpoints are omitted from the acknowledgment.
+func (d *Dispatcher) OpenWithEndpoint(endpoint string) *Association {
+	if len(endpoint) >= math.MaxUint16 || strings.IndexFunc(endpoint, func(r rune) bool {
+		return r == 0 || r > unicode.MaxASCII
+	}) >= 0 {
+		endpoint = ""
+	}
 	return &Association{
 		dispatcher:  d,
+		endpoint:    endpoint,
 		contexts:    map[uint16]Service{},
 		maxFragment: DefaultMaxFragment,
 	}
@@ -131,6 +148,9 @@ func (d *Dispatcher) Open() *Association {
 type Association struct {
 	// dispatcher is the endpoint this association is with.
 	dispatcher *Dispatcher
+
+	// endpoint is the port specification supplied by the transport at open.
+	endpoint string
 
 	// mutex guards contexts and maxFragment.
 	mutex sync.Mutex
@@ -368,13 +388,10 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		// The association group is the client's when it named one, and 0x1234
 		// otherwise; the value is opaque and only has to be non-zero and stable.
 		AssocGroupID: assocGroup(bind.AssocGroupID),
-		// The secondary address is the endpoint the association continues on.
-		// Over a named pipe there is no second port to name, and an empty string
-		// is what a pipe endpoint reports.
-		SecondaryAddress: "",
-		Results:          results,
+		Results:      results,
 	}
 	if !altering {
+		ack.SecondaryAddress = a.endpoint
 		// A bind starts the association afresh, its security included.
 		a.mutex.Lock()
 		a.auth = auth
@@ -387,6 +404,12 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	}
 
 	encoded, err := ack.Marshal()
+	if err == nil && len(encoded) > int(ack.MaxXmitFrag) && ack.SecondaryAddress != "" {
+		// Keep the bind reply within the negotiated transmit size when the
+		// optional address is what would make it too large.
+		ack.SecondaryAddress = ""
+		encoded, err = ack.Marshal()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the bind_ack: %w", err)
 	}

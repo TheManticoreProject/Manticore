@@ -218,7 +218,8 @@ func (h *Handler) OpenPipe(name string) (server.PipeSession, error) {
 	}
 
 	logger.Debugf("rpcpipe: opened %q", endpoint)
-	return &Session{name: endpoint, association: dispatcher.Open()}, nil
+	address := `\PIPE\` + strings.ReplaceAll(endpoint, "/", `\`)
+	return &Session{name: endpoint, association: dispatcher.OpenWithEndpoint(address)}, nil
 }
 
 // Session is one open of a pipe served by a Handler.
