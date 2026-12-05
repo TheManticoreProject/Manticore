@@ -137,6 +137,10 @@ type AcceptContext struct {
 
 	// Verified records whether Verify has succeeded.
 	Verified bool
+
+	// completionMIC is the acceptor's signature after verifying the initiator's
+	// SPNEGO mechanism-list MIC.
+	completionMIC []byte
 }
 
 // NewAcceptContext creates an acceptor advertising the given identity.
@@ -176,6 +180,11 @@ func (ctx *AcceptContext) AcceptNegotiateToken(token []byte) ([]byte, error) {
 	}
 	if err := expectMessageType(inner, types.MESSAGE_TYPE_NEGOTIATE); err != nil {
 		return nil, err
+	}
+	// A NegTokenInit carries an optimistic token for the first offered
+	// mechanism. Other selections continue in a later negotiation leg.
+	if init, err := ParseNegTokenInit(token); err == nil && (len(init.MechTypes) == 0 || !init.MechTypes[0].Equal(NtlmOID)) {
+		return nil, errors.New("spnego: optimistic NTLM token without NTLM as the first offered mechanism")
 	}
 
 	negotiateMessage := &negotiate.NegotiateMessage{}
@@ -282,6 +291,9 @@ func (ctx *AcceptContext) AcceptAuthenticateToken(token []byte) error {
 	// Keep the token with its framing intact (SPNEGO MechTypeList + mechListMIC),
 	// so a caller can forward it verbatim.
 	ctx.RawAuthenticateToken = append([]byte(nil), token...)
+	ctx.SessionKey = nil
+	ctx.Verified = false
+	ctx.completionMIC = nil
 
 	return nil
 }
@@ -348,6 +360,12 @@ func (ctx *AcceptContext) Verify() error {
 		}
 	}
 
+	completionMIC, err := ctx.verifyMechListMIC(sessionKey)
+	if err != nil {
+		return err
+	}
+
+	ctx.completionMIC = completionMIC
 	ctx.SessionKey = sessionKey
 	ctx.Verified = true
 
@@ -526,6 +544,7 @@ func expectMessageType(message []byte, want types.MessageType) error {
 //   - An error if it cannot be built
 func (ctx *AcceptContext) CompletionToken() ([]byte, error) {
 	negTokenResp := NewNegTokenResp(NegStateAcceptCompleted, nil, nil)
+	negTokenResp.MechListMIC = ctx.completionMIC
 	marshalledNegTokenResp, err := negTokenResp.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the completing NegTokenResp: %v", err)

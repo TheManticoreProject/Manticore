@@ -84,6 +84,61 @@ func (ctx *AuthContext) VerifyServerMechListMIC(finalToken []byte) error {
 	return nil
 }
 
+// verifyMechListMIC verifies the initiator's MIC and returns the acceptor's MIC
+// for the completion token (RFC 4178 section 5(c)). SPNEGO has no mechanism list
+// in raw NTLM exchanges.
+func (ctx *AcceptContext) verifyMechListMIC(sessionKey []byte) ([]byte, error) {
+	init, err := ParseNegTokenInit(ctx.RawNegotiateToken)
+	if err != nil || len(init.MechTypes) == 0 {
+		return nil, nil
+	}
+	mic := initiatorMechListMIC(ctx.RawAuthenticateToken)
+	if mic == nil {
+		return nil, nil // NTLM was selected on the first leg; the MIC is optional.
+	}
+	if len(mic) != security.SignatureSize {
+		return nil, fmt.Errorf("spnego: initiator mechListMIC is %d bytes, want %d", len(mic), security.SignatureSize)
+	}
+
+	mechList, err := MarshalMechTypeList(init.MechTypes)
+	if err != nil {
+		return nil, err
+	}
+	sec, err := security.NewAcceptorContext(sessionKey, ctx.Authenticate.NegotiateFlags)
+	if err != nil {
+		return nil, fmt.Errorf("spnego: cannot key the mechListMIC check: %w", err)
+	}
+
+	var sig [security.SignatureSize]byte
+	copy(sig[:], mic)
+	if err := sec.VerifySignature(mechList, sig); err != nil {
+		return nil, fmt.Errorf("spnego: initiator mechListMIC did not verify: %w", err)
+	}
+	reply := sec.Sign(mechList)
+	return reply[:], nil
+}
+
+// initiatorMechListMIC handles the continuation framing accepted by
+// extractNTLMMessage, including a GSS-wrapped response.
+func initiatorMechListMIC(token []byte) []byte {
+	if resp, err := parseFinalNegTokenResp(token); err == nil {
+		return resp.MechListMIC
+	}
+	inner, err := unwrapSPNEGO(token)
+	if err != nil {
+		return nil
+	}
+	var init NegTokenInit
+	if err := init.Unmarshal(inner); err == nil && len(init.MechToken) != 0 {
+		return init.MechTokenMIC
+	}
+	var resp NegTokenResp
+	if _, err := resp.Unmarshal(inner); err == nil {
+		return resp.MechListMIC
+	}
+	return nil
+}
+
 // parseFinalNegTokenResp unwraps a server's final SPNEGO token. The token may or
 // may not be wrapped in a GSS-API SecurityBlob depending on the leg it arrived on.
 func parseFinalNegTokenResp(token []byte) (*NegTokenResp, error) {
