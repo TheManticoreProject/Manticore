@@ -97,8 +97,8 @@ func NewMemoryFileSystem(label string) *MemoryFileSystem {
 			CreationTime:             now,
 			TotalBytes:               1 << 30,
 			FreeBytes:                1 << 30,
-			SectorsPerAllocationUnit: 8,
-			BytesPerSector:           512,
+			SectorsPerAllocationUnit: defaultSectorsPerAllocationUnit,
+			BytesPerSector:           defaultBytesPerSector,
 		},
 	}
 }
@@ -241,7 +241,7 @@ func (fs *MemoryFileSystem) entryAttr(e *memoryEntry) FileAttr {
 		FileID:         e.fileID,
 		VolumeID:       uint64(fs.volume.SerialNumber),
 		Size:           int64(len(e.data)),
-		AllocationSize: int64(len(e.data)),
+		AllocationSize: roundFileAllocation(int64(len(e.data))),
 		ReadOnly:       e.readOnly,
 		Hidden:         e.hidden,
 		System:         e.system,
