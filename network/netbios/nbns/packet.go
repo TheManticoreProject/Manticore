@@ -29,7 +29,7 @@ const (
 // the historical single-label wire form.
 func marshalName(n *NetBIOSName) ([]byte, error) {
 	var encoded string
-	if strings.HasPrefix(n.Name, "*") {
+	if n.Name == "*" || n.Name == nodeStatusWildcardName {
 		// The reserved "*" wildcard name (RFC 1002 4.2.17) is NUL-padded rather
 		// than space-padded and begins with '*', which FirstLevelEncode rejects;
 		// encode it directly through the shared wildcard codec so a NODE STATUS
@@ -43,8 +43,10 @@ func marshalName(n *NetBIOSName) ([]byte, error) {
 			encoded += "." + n.ScopeID
 		}
 	} else {
+		// A leading asterisk can also be part of a locally registered name
+		// (MS-NBTE 3.1.4.1). Encode its actual bytes and normal space padding.
 		var err error
-		encoded, err = n.FirstLevelEncode()
+		encoded, err = n.firstLevelEncode(true)
 		if err != nil {
 			return nil, err
 		}
