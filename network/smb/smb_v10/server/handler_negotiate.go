@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"encoding/asn1"
 	"encoding/binary"
 	"time"
 
@@ -169,7 +170,7 @@ func handleNegotiate(conn *Connection, w ResponseWriter, req *message.Message) n
 		response.ChallengeLength = types.UCHAR(0)
 		response.Challenge = []types.UCHAR{}
 
-		securityBlob, err := spnego.CreateNegTokenInit(nil)
+		securityBlob, err := spnego.CreateNegTokenInit2Hint([]asn1.ObjectIdentifier{spnego.NtlmOID})
 		if err != nil {
 			logger.Errorf("SMB1 server: failed to build the negotiate security blob for %s: %v", conn.Remote, err)
 			return nt_status.NT_STATUS_UNSUCCESSFUL
