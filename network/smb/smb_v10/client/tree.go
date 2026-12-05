@@ -52,7 +52,11 @@ func (c *Client) TreeConnect(shareName string) error {
 	// the header declares. With a one-byte null password ahead of it the path
 	// begins at header offset 44, which is already even, so a Unicode path needs
 	// no alignment byte here.
-	uncPath := "\\\\" + c.Connection.Server.Host.String() + "\\" + shareName
+	host := c.Connection.ServerName
+	if host == "" {
+		host = c.Connection.Server.Host.String()
+	}
+	uncPath := "\\\\" + host + "\\" + shareName
 	if c.useUnicode() {
 		treeConnectCmd.Path = []types.UCHAR(append(utf16.EncodeUTF16LE(uncPath), 0x00, 0x00))
 	} else {
