@@ -11,8 +11,14 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/types"
 )
 
-// MS-SMB section 2.2.4.7.1 defines the request bit for extended share information.
-const treeConnectAndxExtendedResponse = 0x0008
+const (
+	// MS-SMB section 2.2.4.7.1 defines these request flags.
+	treeConnectAndxExtendedSignatures = 0x0004
+	treeConnectAndxExtendedResponse   = 0x0008
+
+	// MS-SMB section 2.2.4.7.2 defines this OptionalSupport flag.
+	treeConnectExtendedSignaturesSupported = 0x0020
+)
 
 // TreeConnect represents an established tree connect between the client and share on the server
 type TreeConnect struct {
@@ -55,7 +61,7 @@ func (c *Client) TreeConnect(shareName string) error {
 
 	treeConnectCmd.Service = []types.UCHAR("?????" + "\x00")
 
-	treeConnectCmd.Flags = treeConnectAndxExtendedResponse
+	treeConnectCmd.Flags = treeConnectAndxExtendedResponse | treeConnectAndxExtendedSignatures
 	treeConnectCmd.Pad = []types.UCHAR{}
 
 	requestMsg.AddCommand(treeConnectCmd)
@@ -99,6 +105,10 @@ func (c *Client) TreeConnect(shareName string) error {
 	treeConnectResponse, ok := responseMsg.Command.(*commands.TreeConnectAndxResponse)
 	if !ok {
 		return fmt.Errorf("failed to cast response command to TreeConnectAndxResponse")
+	}
+
+	if treeConnectResponse.OptionalSupport&treeConnectExtendedSignaturesSupported != 0 {
+		c.Session.protectSessionKey()
 	}
 
 	if c.Connection.TreeConnectTable == nil {
