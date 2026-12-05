@@ -9,6 +9,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server/rpcpipe"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/createcontext"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/codes"
@@ -166,6 +167,16 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 	answer.CreateAction = fileOpened
 	answer.FileAttributes = fileflags.FILE_ATTRIBUTE_NORMAL
 	answer.FileId = open.fileID()
+	requestContexts, _ := createcontext.Parse(req.CreateContexts)
+	maximalAccess, requested := maximalAccessContext(requestContexts, answer.ChangeTime, func() (uint32, nt_status.NT_STATUS) {
+		if provider, ok := session.(interface{ MaximalAccess() uint32 }); ok {
+			return provider.MaximalAccess(), nt_status.NT_STATUS_SUCCESS
+		}
+		return 0, nt_status.NT_STATUS_NOT_SUPPORTED
+	})
+	if requested {
+		answer.CreateContexts, _ = createcontext.Marshal([]createcontext.CreateContext{maximalAccess})
+	}
 	resp.command = answer
 	logger.Debugf("SMB2 server: %s opened pipe %q", c.remote, name)
 	return nt_status.NT_STATUS_SUCCESS

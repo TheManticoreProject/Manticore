@@ -10,6 +10,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/rpcserver"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
+	"github.com/TheManticoreProject/Manticore/windows/fileflags"
 )
 
 // ShareEntry is one share as an enumeration reports it.
@@ -339,6 +340,11 @@ func (s *Session) Close() error {
 // zero until its client binds.
 func (s *Session) Bound() int {
 	return s.association.Bound()
+}
+
+// MaximalAccess reports the data access available on this RPC pipe.
+func (s *Session) MaximalAccess() uint32 {
+	return fileflags.FILE_READ_DATA | fileflags.FILE_WRITE_DATA | fileflags.SYNCHRONIZE
 }
 
 // isClosed reports whether Close has been called.
