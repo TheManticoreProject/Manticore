@@ -185,7 +185,7 @@ func (s *Server) negotiateHint() []byte {
 	if s.config.Kerberos != nil {
 		mechs = []asn1.ObjectIdentifier{spnego.MSKerberosOID, spnego.KerberosOID, spnego.NtlmOID}
 	}
-	hint, err := spnego.NewNegTokenInit(mechs, asn1.BitString{}, nil, nil).Marshal()
+	hint, err := spnego.CreateNegTokenInit2Hint(mechs)
 	if err != nil {
 		return nil
 	}

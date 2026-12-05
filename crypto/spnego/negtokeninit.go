@@ -57,6 +57,39 @@ func CreateNegTokenInitKerberos(kerberosToken []byte) ([]byte, error) {
 	return init.Marshal()
 }
 
+// CreateNegTokenInit2Hint encodes the server-initiated SPNEGO negotiation hint
+// defined by MS-SPNG 2.2.1. The caller supplies the mechanisms it accepts.
+func CreateNegTokenInit2Hint(mechTypes []asn1.ObjectIdentifier) ([]byte, error) {
+	hintName, err := asn1.Marshal(asn1.RawValue{
+		Tag:   asn1.TagGeneralString,
+		Bytes: []byte("not_defined_in_RFC4178@please_ignore"),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal SPNEGO hint name: %w", err)
+	}
+
+	type negHints struct {
+		HintName asn1.RawValue
+	}
+	token := struct {
+		MechTypes []asn1.ObjectIdentifier `asn1:"explicit,tag:0"`
+		NegHints  negHints                `asn1:"explicit,tag:3"`
+	}{
+		MechTypes: mechTypes,
+		NegHints: negHints{HintName: asn1.RawValue{
+			Class:      asn1.ClassContextSpecific,
+			Tag:        0,
+			IsCompound: true,
+			Bytes:      hintName,
+		}},
+	}
+	encoded, err := asn1.Marshal(token)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal NegTokenInit2: %w", err)
+	}
+	return wrapSPNEGO(encoded)
+}
+
 // NewNegTokenInit creates a new NegTokenInit with the specified parameters
 // Parameters:
 //   - mechTypes: The mechanism type identifiers to include
