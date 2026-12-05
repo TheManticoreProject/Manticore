@@ -21,6 +21,9 @@ import (
 // is to host a create/delete of a subkey beneath it.
 const maximumAllowed ndr.DWORD = 0x02000000
 
+// MS-RRP 3.1.5.11 and 3.1.5.17 cap the value data array at 64 MiB.
+const maxValueBufferSize = 0x04000000
+
 // regName builds a NUL-terminated RRP_UNICODE_STRING for a key/value name. [MS-RRP] 3.1.1
 // counts the terminating NUL in the length, so it is appended explicitly.
 func regName(s string) msrrp.RRP_UNICODE_STRING {
@@ -99,6 +102,9 @@ func (r *RemoteRegistry) queryValue(h Handle, valueName string) (RegistryValue, 
 		rTyp, rData, rcb, _, err := r.BaseRegQueryValue(h, regName(valueName), &typ, []byte{}, &cb, &ln)
 		if err != nil {
 			if isStatus(err, win32.ERROR_MORE_DATA) && rcb != nil && uint32(*rcb) > bufLen {
+				if *rcb > maxValueBufferSize {
+					return RegistryValue{}, fmt.Errorf("ms_rrp: value buffer size %d exceeds protocol limit %d: %w", *rcb, maxValueBufferSize, err)
+				}
 				bufLen = uint32(*rcb)
 				continue
 			}
@@ -204,16 +210,18 @@ func (r *RemoteRegistry) EnumValues(h Handle) ([]ValueEntry, error) {
 		// A registry value name fits in 1023 UTF-16 code units here; only the data buffer
 		// needs to grow, so the name buffer is fixed and the data buffer is negotiated.
 		nameIn := msrrp.RRP_UNICODE_STRING{MaximumLength: 2048, Buffer: make([]uint16, 1024)}
-		typ := ndr.DWORD(0)
-		buf := make([]byte, dataLen)
+		// Enumeration advertises an output buffer without sending any input data.
+		var typ, ln ndr.DWORD
 		cb := ndr.DWORD(dataLen)
-		ln := ndr.DWORD(dataLen)
-		nameOut, rTyp, rData, rcb, _, err := r.BaseRegEnumValue(h, ndr.DWORD(i), nameIn, &typ, buf, &cb, &ln)
+		nameOut, rTyp, rData, rcb, _, err := r.BaseRegEnumValue(h, ndr.DWORD(i), nameIn, &typ, []byte{}, &cb, &ln)
 		if err != nil {
 			if isStatus(err, win32.ERROR_NO_MORE_ITEMS) {
 				break
 			}
 			if isStatus(err, win32.ERROR_MORE_DATA) && rcb != nil && uint32(*rcb) > dataLen {
+				if *rcb > maxValueBufferSize {
+					return entries, fmt.Errorf("ms_rrp: value buffer size %d exceeds protocol limit %d: %w", *rcb, maxValueBufferSize, err)
+				}
 				// The value's data is larger than the current buffer: grow it and retry the
 				// same index without advancing.
 				dataLen = uint32(*rcb)
