@@ -53,6 +53,13 @@ func CreateNegotiateMessage(domain, workstation string, negotiateFlags flags.Neg
 		msg.NegotiateFlags |= flags.NTLMSSP_NEGOTIATE_VERSION
 	}
 
+	// A versioned client NEGOTIATE carries empty DomainName and Workstation
+	// fields ([MS-NLMP] 3.1.5.1.1).
+	if msg.NegotiateFlags.HasFlag(flags.NTLMSSP_NEGOTIATE_VERSION) {
+		msg.NegotiateFlags &^= flags.NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED | flags.NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED
+		return &msg, nil
+	}
+
 	// DomainNameFields
 	msg.DomainNameFields.Len = 0
 	msg.DomainNameFields.MaxLen = 0
