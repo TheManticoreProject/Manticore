@@ -63,14 +63,10 @@ func handleTreeConnectAndx(conn *Connection, w ResponseWriter, req *message.Mess
 	if request.Flags&treeConnectExtendedResponse != 0 {
 		response.Extended = true
 		response.MaximalShareAccessRights = treeConnectAllAccess
-		if share.ReadOnly {
+		if share.isReadOnly() {
 			response.MaximalShareAccessRights = treeConnectReadAccess
 		}
-		// Once admitted, a guest has the same share-level rights under the
-		// current share policy. A mandatory signature precludes guest logon.
-		if conn.Server.config.AllowGuest && conn.Server.config.SigningPolicy != SigningRequired {
-			response.GuestMaximalShareAccessRights = response.MaximalShareAccessRights
-		}
+		response.GuestMaximalShareAccessRights = conn.guestMaximalAccess(response.MaximalShareAccessRights)
 	}
 	// The Service string is OEM even when the connection negotiated Unicode,
 	// which the response structure's own documentation notes.
@@ -88,6 +84,15 @@ func handleTreeConnectAndx(conn *Connection, w ResponseWriter, req *message.Mess
 		logger.Debugf("SMB1 server: failed to answer the tree connect for %s: %v", conn.Remote, err)
 	}
 	return nt_status.NT_STATUS_SUCCESS
+}
+
+// Once admitted, a guest uses the same share and object access rules. A
+// mandatory signature precludes guest logon.
+func (c *Connection) guestMaximalAccess(maximal types.ULONG) types.ULONG {
+	if c.Server.config.AllowGuest && c.Server.config.SigningPolicy != SigningRequired {
+		return maximal
+	}
+	return 0
 }
 
 // connectTree resolves a UNC path to a registered share and allocates a tree on

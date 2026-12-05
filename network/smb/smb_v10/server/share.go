@@ -69,6 +69,15 @@ type Share struct {
 	opens *openRegistry
 }
 
+// isReadOnly includes a backend's independent write policy when it exposes one.
+func (s *Share) isReadOnly() bool {
+	if s.ReadOnly {
+		return true
+	}
+	backend, ok := s.FS.(interface{ IsReadOnly() bool })
+	return ok && backend.IsReadOnly()
+}
+
 // OpenFlags describe what an open is for. They are the subset of the client's
 // requested access and options that a backend needs in order to open the file:
 // share modes and the finer access bits are enforced above the backend.

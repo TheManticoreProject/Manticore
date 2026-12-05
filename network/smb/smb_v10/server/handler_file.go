@@ -160,6 +160,13 @@ func openFlagsFor(desiredAccess, createDisposition, createOptions uint32) (OpenF
 // 2.4.3, which grants whatever the caller may have and so includes DELETE.
 const accessMaximumAllowed = 0x02000000
 
+const (
+	ntCreateRequestExtendedResponse = 0x00000010 // MS-SMB 2.2.4.9.1
+	ntCreateNoEAs                   = 0x0001     // MS-SMB 2.2.4.9.2
+	ntCreateNoSubstreams            = 0x0002
+	ntCreateNoReparseTag            = 0x0004
+)
+
 // accessIncludesDelete reports whether an NT access mask asks for DELETE, directly
 // or through GENERIC_ALL or MAXIMUM_ALLOWED.
 func accessIncludesDelete(desiredAccess uint32) bool {
@@ -221,8 +228,9 @@ func handleNtCreateAndx(conn *Connection, w ResponseWriter, req *message.Message
 	// A pipe share has no file system behind it, so it takes a different path
 	// entirely: what a client opens there is a pipe, and the handle it gets back
 	// is what a later transaction names.
+	extended := request.Flags&ntCreateRequestExtendedResponse != 0
 	if tree.Share.Type == ShareTypeNamedPipe {
-		return conn.openPipe(w, tree, requested)
+		return conn.openPipe(w, tree, requested, extended)
 	}
 	if tree.Share.Type != ShareTypeDisk || tree.Share.FS == nil {
 		return nt_status.NT_STATUS_BAD_DEVICE_TYPE
@@ -316,6 +324,15 @@ func handleNtCreateAndx(conn *Connection, w ResponseWriter, req *message.Message
 	response.ResourceType = types.USHORT(resourceTypeDisk)
 	if attr.IsDir {
 		response.Directory = types.UCHAR(1)
+	}
+	if extended {
+		response.Extended = true
+		response.FileStatusFlags = ntCreateNoEAs | ntCreateNoSubstreams | ntCreateNoReparseTag
+		response.MaximalAccessRights = treeConnectAllAccess
+		if tree.Share.isReadOnly() || (attr.ReadOnly && !attr.IsDir) {
+			response.MaximalAccessRights = treeConnectReadAccess
+		}
+		response.GuestMaximalAccessRights = conn.guestMaximalAccess(response.MaximalAccessRights)
 	}
 
 	if err := w.WriteResponse(response); err != nil {

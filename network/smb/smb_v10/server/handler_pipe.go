@@ -690,7 +690,7 @@ func (c *Connection) sendTransactionResponse(
 // identifies the pipe a transaction acts on by the FID in the request's setup
 // words, so a client has to open the pipe before it can transact on it. This is
 // the first half of every MS-RPC conversation over SMB1.
-func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string) nt_status.NT_STATUS {
+func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string, extended bool) nt_status.NT_STATUS {
 	if tree.Share.Pipes == nil {
 		logger.Debugf("SMB1 server: %s asked to open a pipe on share %q, which serves none",
 			c.Remote, tree.Share.Name)
@@ -748,6 +748,14 @@ func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string) nt
 		Flags:  uint8(pipeStateMessageMode >> 8),
 	}
 	response.ExtFileAttributes = types.SMB_EXT_FILE_ATTR(fileflags.FILE_ATTRIBUTE_NORMAL)
+	if extended {
+		// Pipe opens can read, write, and query attributes. They do not have
+		// disk-specific rights such as execute or delete.
+		const pipeMaximalAccess = 0x0012019b
+		response.Extended = true
+		response.MaximalAccessRights = pipeMaximalAccess
+		response.GuestMaximalAccessRights = c.guestMaximalAccess(response.MaximalAccessRights)
+	}
 
 	if err := w.WriteResponse(response); err != nil {
 		logger.Debugf("SMB1 server: failed to answer the pipe open for %s: %v", c.Remote, err)

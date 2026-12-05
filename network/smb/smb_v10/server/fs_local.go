@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,7 +49,7 @@ type LocalFileSystem struct {
 	// readOnly refuses every modifying operation at the backend, independently of
 	// the share's own flag, so a caller can hand out a genuinely read-only
 	// backend.
-	readOnly bool
+	readOnly atomic.Bool
 }
 
 // NewLocalFileSystem roots a file system at a directory on the host.
@@ -109,7 +110,12 @@ func rel(path string) string {
 
 // SetReadOnly refuses every modifying operation at the backend.
 func (fs *LocalFileSystem) SetReadOnly(readOnly bool) {
-	fs.readOnly = readOnly
+	fs.readOnly.Store(readOnly)
+}
+
+// IsReadOnly reports whether the backend refuses modifying operations.
+func (fs *LocalFileSystem) IsReadOnly() bool {
+	return fs.readOnly.Load()
 }
 
 // Close releases the handle held on the share directory. The file system is
@@ -245,7 +251,7 @@ func attrOf(name string, info os.FileInfo) FileAttr {
 
 // Open opens or creates a file.
 func (fs *LocalFileSystem) Open(path string, flags OpenFlags) (File, error) {
-	if fs.readOnly && (flags.Write || flags.Create || flags.CreateNew || flags.Truncate) {
+	if fs.IsReadOnly() && (flags.Write || flags.Create || flags.CreateNew || flags.Truncate) {
 		return nil, ErrReadOnly
 	}
 
@@ -378,7 +384,7 @@ func (fs *LocalFileSystem) openRegular(name string, mode int, perm os.FileMode, 
 // Returns:
 //   - An error if either path is unusable or the host refuses the link
 func (fs *LocalFileSystem) Link(existing, target string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 
@@ -412,7 +418,7 @@ func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
 
 // SetAttr applies the selected fields.
 func (fs *LocalFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	name := rel(path)
@@ -461,7 +467,7 @@ func (fs *LocalFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) er
 // The name is resolved without following a link in its final element, so
 // deleting a symbolic link removes the link rather than what it points at.
 func (fs *LocalFileSystem) Remove(path string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	name := rel(path)
@@ -486,7 +492,7 @@ func (fs *LocalFileSystem) Remove(path string) error {
 // moves the link, and renaming onto one replaces the link rather than writing
 // through it.
 func (fs *LocalFileSystem) Rename(oldPath, newPath string, replace bool) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	oldName := rel(oldPath)
@@ -512,7 +518,7 @@ func (fs *LocalFileSystem) Rename(oldPath, newPath string, replace bool) error {
 
 // Mkdir creates a directory.
 func (fs *LocalFileSystem) Mkdir(path string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	name := rel(path)
@@ -524,7 +530,7 @@ func (fs *LocalFileSystem) Mkdir(path string) error {
 
 // Rmdir removes an empty directory.
 func (fs *LocalFileSystem) Rmdir(path string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	if path == "" {
