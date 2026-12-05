@@ -108,7 +108,7 @@ func (r *RemoteRegistry) queryValue(h Handle, valueName string) (RegistryValue, 
 		if rcb != nil {
 			n = uint32(*rcb)
 		}
-		if int(n) > len(rData) {
+		if uint64(n) > uint64(len(rData)) {
 			n = uint32(len(rData))
 		}
 		out := RegistryValue{Data: append([]byte(nil), rData[:n]...)}
@@ -222,7 +222,7 @@ func (r *RemoteRegistry) EnumValues(h Handle) ([]ValueEntry, error) {
 			return entries, err
 		}
 		n := len(rData)
-		if rcb != nil && int(*rcb) < n {
+		if rcb != nil && uint64(*rcb) < uint64(n) {
 			n = int(*rcb)
 		}
 		val := RegistryValue{Data: append([]byte(nil), rData[:n]...)}
