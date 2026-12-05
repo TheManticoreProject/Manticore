@@ -204,6 +204,9 @@ func finishSMB1(t transport.Transport, ip net.IP, host string, port int, opts Op
 	}
 
 	engine := smb1.NewFromTransport(t, ip, port)
+	if net.ParseIP(host) == nil {
+		engine.Connection.ServerName = host
+	}
 	if opts.Workstation != "" {
 		engine.Workstation = opts.Workstation
 	}

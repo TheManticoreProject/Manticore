@@ -71,6 +71,10 @@ type Client struct {
 type Connection struct {
 	Server *Server
 
+	// ServerName is the caller-supplied hostname for tree-connect UNC paths.
+	// When empty, those paths use Server.Host.
+	ServerName string
+
 	// ClientNextSendSequenceNumber is the sequence number for the next signed request being sent
 	ClientNextSendSequenceNumber uint32
 

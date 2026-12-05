@@ -101,6 +101,9 @@ func offerDialects(engine *smb2.Client, offered []dialects.Dialect) {
 func dialSMB1(ip net.IP, host string, port int, opts Options) (*Client, error) {
 	engine := smb1.NewClientUsingTCPTransport(ip, port)
 	engine.Transport = opts.newTransport()
+	if net.ParseIP(host) == nil {
+		engine.Connection.ServerName = host
+	}
 	// The SMB1 session setup requires the NativeOS / NativeLanMan fields to be set.
 	if opts.Workstation != "" {
 		engine.Workstation = opts.Workstation

@@ -67,11 +67,8 @@ func NewFromTransport(t transport.Transport, host net.IP, port int) *Client {
 //
 // Returns:
 func (c *Client) Connect(ipaddr net.IP, port int) error {
-	// Record the connection address as the single source of truth so that later
-	// operations (e.g. TreeConnect, which builds the UNC path from
-	// Connection.Server.Host) target the same server this connection is made to,
-	// rather than a stale value left by the constructor.
-	c.Connection.Server.Host = ipaddr
+	// Record the current endpoint and discard any name for a previous IP.
+	c.SetHost(ipaddr)
 	c.Connection.Server.Port = port
 
 	err := c.Transport.Connect(ipaddr, port)
@@ -157,8 +154,11 @@ func sameCredentials(a, b *credentials.Credentials) bool {
 		a.NTHash == b.NTHash
 }
 
-// SetHost sets the host IP address for the SMB client
+// SetHost sets the host IP address and clears the hostname when the IP changes.
 func (c *Client) SetHost(host net.IP) {
+	if !c.Connection.Server.Host.Equal(host) {
+		c.Connection.ServerName = ""
+	}
 	c.Connection.Server.Host = host
 }
 
