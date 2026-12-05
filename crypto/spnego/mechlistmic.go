@@ -88,22 +88,28 @@ func (ctx *AuthContext) VerifyServerMechListMIC(finalToken []byte) error {
 // for the completion token (RFC 4178 section 5(c)). SPNEGO has no mechanism list
 // in raw NTLM exchanges.
 func (ctx *AcceptContext) verifyMechListMIC(sessionKey []byte) ([]byte, error) {
-	init, err := ParseNegTokenInit(ctx.RawNegotiateToken)
-	if err != nil || len(init.MechTypes) == 0 {
-		return nil, nil
-	}
 	mic := initiatorMechListMIC(ctx.RawAuthenticateToken)
 	if mic == nil {
-		return nil, nil // NTLM was selected on the first leg; the MIC is optional.
+		if ctx.fallbackMechList != nil && ctx.Challenge.NegotiateFlags.HasFlag(flags.NTLMSSP_NEGOTIATE_SIGN|flags.NTLMSSP_NEGOTIATE_SEAL) {
+			return nil, fmt.Errorf("spnego: initiator mechListMIC is required after mechanism fallback")
+		}
+		return nil, nil
+	}
+	mechList := ctx.fallbackMechList
+	if mechList == nil {
+		init, err := ParseNegTokenInit(ctx.RawNegotiateToken)
+		if err != nil || len(init.MechTypes) == 0 {
+			return nil, nil
+		}
+		mechList, err = MarshalMechTypeList(init.MechTypes)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if len(mic) != security.SignatureSize {
 		return nil, fmt.Errorf("spnego: initiator mechListMIC is %d bytes, want %d", len(mic), security.SignatureSize)
 	}
 
-	mechList, err := MarshalMechTypeList(init.MechTypes)
-	if err != nil {
-		return nil, err
-	}
 	sec, err := security.NewAcceptorContext(sessionKey, ctx.Authenticate.NegotiateFlags)
 	if err != nil {
 		return nil, fmt.Errorf("spnego: cannot key the mechListMIC check: %w", err)
