@@ -29,8 +29,11 @@ type Session struct {
 	// The SMB connection associated with this session
 	Client *Client
 
-	// The cryptographic session key associated with this session
+	// SessionKey is the user session key. A peer can negotiate its protection
+	// at tree connect. SMB message signing uses the connection signing key.
 	SessionKey []byte
+
+	sessionKeyProtected bool
 
 	// The 2-byte UID for this session
 	SessionUID uint16
@@ -496,11 +499,9 @@ func (s *Session) SessionSetup() error {
 		signingKey = nil
 	}
 
-	// Persist the derived session key and, when this setup activated signing,
-	// verify the signature on the (successful) AUTHENTICATE response (sequence
-	// number 1) before arming the per-message sequence counter for subsequent
-	// requests.
-	s.SessionKey = signingKey
+	// When this setup activated signing, verify the signature on the successful
+	// AUTHENTICATE response before publishing the session key and arming the
+	// per-message sequence counter.
 	if signMessages {
 		if !signing.Verify(signingKey, rawAuthResponse, 1) {
 			return fmt.Errorf("session setup response failed SMB signature verification")
@@ -510,6 +511,8 @@ func (s *Session) SessionSetup() error {
 		s.Client.Connection.ClientNextSendSequenceNumber = signing.NextRequestSequenceNumber(0)
 	}
 
+	s.SessionKey = signingKey
+	s.sessionKeyProtected = false
 	authenticated = true
 	return nil
 }
