@@ -29,7 +29,21 @@ const (
 	DaclSecurityInformation SecurityInformation = 0x00000004
 	// SaclSecurityInformation selects the system ACL.
 	SaclSecurityInformation SecurityInformation = 0x00000008
+	// LabelSecurityInformation selects the integrity label.
+	LabelSecurityInformation SecurityInformation = 0x00000010
+	// AttributeSecurityInformation selects resource attributes.
+	AttributeSecurityInformation SecurityInformation = 0x00000020
+	// ScopeSecurityInformation selects the central access policy.
+	ScopeSecurityInformation SecurityInformation = 0x00000040
+	// BackupSecurityInformation selects the security information for backup.
+	BackupSecurityInformation SecurityInformation = 0x00010000
 )
+
+// DiskSecurityDescriptorProvider queries a self-relative security descriptor
+// for the held disk object. Only the requested parts may be populated.
+type DiskSecurityDescriptorProvider interface {
+	QuerySecurityDescriptor(file File, information SecurityInformation) ([]byte, error)
+}
 
 // SecurityProvider supplies the security descriptors for a share.
 //

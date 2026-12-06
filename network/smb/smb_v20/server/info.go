@@ -104,6 +104,8 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 			return smb1.StatusForFSError(err)
 		}
 		encoded, status = encodeVolumeInfo(req.FileInfoClass, volume)
+	case commands.SMB2_0_INFO_SECURITY:
+		return c.queryDiskSecurity(open, req, resp)
 	default:
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}
