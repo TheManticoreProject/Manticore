@@ -257,6 +257,12 @@ type DirectoryEntryProvider interface {
 	Lstat(path string) (os.FileInfo, error)
 }
 
+// DirectoryEmptyProvider checks for physical children, including names omitted
+// from a client's directory listing.
+type DirectoryEmptyProvider interface {
+	DirectoryEmpty(path string) (bool, error)
+}
+
 // VolumeMetadataProvider queries FileFsControlInformation or
 // FileFsObjectIdInformation for the volume containing the open. The
 // result is a fixed-size MS-FSCC record, or the backing store's status.
