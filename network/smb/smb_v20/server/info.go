@@ -2,6 +2,8 @@ package server
 
 import (
 	"encoding/binary"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 	"github.com/TheManticoreProject/Manticore/windows/fileflags"
@@ -58,6 +61,10 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	variable := false
 	switch req.InfoType {
 	case commands.SMB2_0_INFO_FILE:
+		if infoclass.FileInformationClass(req.FileInfoClass) == infoclass.FileIdInformation &&
+			!slices.ContainsFunc(c.server.config.Dialects, security.IsSMB3) {
+			return nt_status.NT_STATUS_NOT_SUPPORTED
+		}
 		var attr smb1.FileAttr
 		var err error
 		if open.isDir {
@@ -112,6 +119,9 @@ func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, 
 		encoded, err = standard.Marshal()
 	case infoclass.FileInternalInformation:
 		encoded = binary.LittleEndian.AppendUint64(nil, attr.FileID)
+	case infoclass.FileIdInformation:
+		wire, status := encodeFileIDInformation(open, attr.VolumeID)
+		return wire, false, status
 	case infoclass.FileEaInformation:
 		encoded = make([]byte, 4)
 	case infoclass.FileAccessInformation:
@@ -167,6 +177,25 @@ func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, 
 		return nil, false, nt_status.NT_STATUS_INTERNAL_ERROR
 	}
 	return encoded, variable, nt_status.NT_STATUS_SUCCESS
+}
+
+// encodeFileIDInformation uses a zero ID if the filesystem lacks 128-bit IDs.
+// A provider can report an unavailable ID separately from a backend error.
+func encodeFileIDInformation(open *Open, volumeID uint64) ([]byte, nt_status.NT_STATUS) {
+	var fileID [16]byte
+	if provider, ok := open.fs().(smb1.FileIDInformationProvider); ok {
+		nativeVolume, nativeID, err := provider.FileIDInformation(open.currentPath(), open.file)
+		switch {
+		case err == nil:
+			volumeID, fileID = nativeVolume, nativeID
+		case !errors.Is(err, errors.ErrUnsupported):
+			return nil, smb1.StatusForFSError(err)
+		}
+	}
+	encoded := make([]byte, 24)
+	binary.LittleEndian.PutUint64(encoded[:8], volumeID)
+	copy(encoded[8:], fileID[:])
+	return encoded, nt_status.NT_STATUS_SUCCESS
 }
 
 // encodeVolumeInfo renders a file-system information class.

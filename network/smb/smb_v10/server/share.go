@@ -220,6 +220,17 @@ type File interface {
 	Close() error
 }
 
+// FileIDInformationProvider is an optional filesystem capability for SMB2
+// FileIdInformation. It returns the native volume serial number and 128-bit
+// file ID for an open. path is the current share-relative name for directory
+// opens whose backend handle does not retain an OS file descriptor.
+// Return errors.ErrUnsupported if the filesystem has no 128-bit file IDs.
+// If no unique ID can be established for an entry, return the all-ones ID
+// with no error. Other errors follow the usual FileSystem contract.
+type FileIDInformationProvider interface {
+	FileIDInformation(path string, file File) (volumeID uint64, fileID [16]byte, err error)
+}
+
 // FileSystem is the storage behind a disk share.
 //
 // Every path reaching a FileSystem has already been resolved by the server:

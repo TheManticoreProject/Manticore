@@ -34,6 +34,7 @@ const (
 	FileNetworkOpenInformation     FileInformationClass = 34
 	FileIdBothDirectoryInformation FileInformationClass = 37
 	FileIdFullDirectoryInformation FileInformationClass = 38
+	FileIdInformation              FileInformationClass = 59
 	FileIdExtdDirectoryInformation FileInformationClass = 60
 )
 
