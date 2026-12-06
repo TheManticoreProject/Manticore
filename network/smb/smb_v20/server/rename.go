@@ -37,7 +37,7 @@ func (r *openRegistry) add(open *Open) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.opens[open] = struct{}{}
-	key := openPath{share: open.tree.Share, path: open.currentPath()}
+	key := openPath{share: open.tree.namespace(), path: open.currentPath()}
 	link := r.links[key]
 	if link == nil {
 		link = &openLink{key: key}
@@ -87,12 +87,12 @@ func (r *openRegistry) hasPendingOpen(open *Open) bool {
 	return open.deleteOnClose || open.link.pendingDelete != nil
 }
 
-// holdsAt reports whether any open on the share names a path or lies beneath it.
-func (r *openRegistry) holdsAt(share *Share, path string) bool {
+// holdsAt reports whether any open in the namespace names a path or lies beneath it.
+func (r *openRegistry) holdsAt(scope *Share, path string) bool {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	for open := range r.opens {
-		if _, under := renamedPath(open.currentPath(), path, path); open.tree.Share == share && under {
+		if _, under := renamedPath(open.currentPath(), path, path); open.tree.namespace() == scope && under {
 			return true
 		}
 	}
@@ -103,14 +103,14 @@ func (r *openRegistry) holdsAt(share *Share, path string) bool {
 // itself and, for a directory, everything beneath it. The path-keyed entries
 // move in the same step so their keys match the path the open reports. The
 // caller holds the share's path mutex across the rename.
-func (s *Server) renameOpens(share *Share, from, to string) {
+func (s *Server) renameOpens(scope *Share, from, to string) {
 	s.shareModes.mutex.Lock()
 	defer s.shareModes.mutex.Unlock()
 	s.openFiles.mutex.Lock()
 	defer s.openFiles.mutex.Unlock()
 
 	for open := range s.openFiles.opens {
-		if open.tree.Share != share {
+		if open.tree.namespace() != scope {
 			continue
 		}
 		old := open.currentPath()
@@ -118,7 +118,7 @@ func (s *Server) renameOpens(share *Share, from, to string) {
 		if !ok {
 			continue
 		}
-		oldKey, newKey := fileKey(share, old), fileKey(share, moved)
+		oldKey, newKey := fileKey(open.tree.Share, old), fileKey(open.tree.Share, moved)
 		if _, held := s.shareModes.opens[oldKey][open]; held {
 			delete(s.shareModes.opens[oldKey], open)
 			if len(s.shareModes.opens[oldKey]) == 0 {

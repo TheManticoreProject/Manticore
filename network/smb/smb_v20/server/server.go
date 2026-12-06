@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -155,6 +156,11 @@ type Share struct {
 	pathMutex sync.RWMutex
 }
 
+type registeredShare struct {
+	*Share
+	pathScope *Share
+}
+
 // Server is an SMB 2/3 server.
 type Server struct {
 	config     Config
@@ -168,7 +174,7 @@ type Server struct {
 
 	mutex     sync.RWMutex
 	handlers  []Handler
-	shares    map[string]*Share
+	shares    map[string]*registeredShare
 	pipes     smb1.PipeHandler
 	listeners []transport.Listener
 	conns     map[*Connection]struct{}
@@ -252,7 +258,7 @@ func NewServer(config Config) (*Server, error) {
 		shareModes: newShareModes(),
 		byteLocks:  newByteRangeLocks(),
 		openFiles:  newOpenRegistry(),
-		shares:     make(map[string]*Share),
+		shares:     make(map[string]*registeredShare),
 		conns:      make(map[*Connection]struct{}),
 	}
 	if config.MaxConnections > 0 {
@@ -299,12 +305,24 @@ func (s *Server) AddShare(share *Share) error {
 	if _, taken := s.shares[key]; taken {
 		return fmt.Errorf("a share named %q is already registered", share.Name)
 	}
-	s.shares[key] = share
+	registered := &registeredShare{Share: share, pathScope: share}
+	// Each export of the same backend uses the first export's namespace lock.
+	// Struct-valued backends can contain uncomparable fields, so check the
+	// concrete values before comparing them.
+	if reflect.ValueOf(share.FS).Comparable() {
+		for _, other := range s.shares {
+			if reflect.ValueOf(other.FS).Comparable() && other.FS == share.FS {
+				registered.pathScope = other.pathScope
+				break
+			}
+		}
+	}
+	s.shares[key] = registered
 	return nil
 }
 
 // share returns the share registered under name, or nil.
-func (s *Server) share(name string) *Share {
+func (s *Server) share(name string) *registeredShare {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
 	return s.shares[strings.ToUpper(name)]

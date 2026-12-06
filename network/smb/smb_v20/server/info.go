@@ -450,30 +450,31 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		c.server.oplocks.breakOthers(open)
 		c.server.renameDeleteMutex.Lock()
 		defer c.server.renameDeleteMutex.Unlock()
-		open.tree.Share.pathMutex.Lock()
-		defer open.tree.Share.pathMutex.Unlock()
+		scope := open.tree.namespace()
+		scope.pathMutex.Lock()
+		defer scope.pathMutex.Unlock()
 		source := open.currentPath()
-		if c.server.openFiles.hasPendingPath(open.tree.Share, source, false) {
+		if c.server.openFiles.hasPendingPath(scope, source, false) {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
 		destination := target
 		if !rename.ReplaceIfExists {
 			destination = target[:max(strings.LastIndexByte(target, '/'), 0)]
 		}
-		if c.server.openFiles.hasPendingPath(open.tree.Share, destination, true) {
+		if c.server.openFiles.hasPendingPath(scope, destination, true) {
 			return nt_status.NT_STATUS_DELETE_PENDING
 		}
 		// Replacing a file another open still holds is refused ([MS-FSA]
 		// 2.1.5.15.12; [MS-FSCC] 2.4.42: "the target file was open and
 		// ReplaceIfExists is nonzero"). Replacing it anyway would leave those
 		// opens naming the renamed file, and their delete-on-close would delete it.
-		if rename.ReplaceIfExists && source != target && c.server.openFiles.holdsAt(open.tree.Share, target) {
+		if rename.ReplaceIfExists && source != target && c.server.openFiles.holdsAt(scope, target) {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
 		if err = fs.Rename(source, target, rename.ReplaceIfExists); err == nil {
 			// Every open of the file, or of anything beneath a renamed directory,
 			// moves with it, on whichever connection it was opened.
-			c.server.renameOpens(open.tree.Share, source, target)
+			c.server.renameOpens(scope, source, target)
 		}
 	default:
 		return nt_status.NT_STATUS_INVALID_INFO_CLASS
