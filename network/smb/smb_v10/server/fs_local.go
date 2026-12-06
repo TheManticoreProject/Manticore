@@ -419,6 +419,12 @@ func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
 	return attr, nil
 }
 
+// Lstat describes a directory entry without following a final symlink.
+func (fs *LocalFileSystem) Lstat(path string) (os.FileInfo, error) {
+	info, err := fs.rootDir.Lstat(rel(path))
+	return info, translate(err)
+}
+
 // SetAttr applies the selected fields.
 func (fs *LocalFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) error {
 	if fs.IsReadOnly() {
