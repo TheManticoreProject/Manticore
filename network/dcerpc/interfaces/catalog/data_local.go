@@ -116,6 +116,7 @@ var local = []Interface{
 	{UUID: mustGUID("7aeb6705-3ae6-471a-882d-f39c109edc12"), Version: v(1, 0), Name: "OperatorDataPlan", Title: "Operator Data Plan", Description: "Reports mobile operator data-plan state and connection cost.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
 	{UUID: mustGUID("abfb6ca3-0c5e-4734-9285-0aee72fe8d1c"), Version: v(1, 0), Name: "WindowsConnectionManager", Title: "Windows Connection Manager", Description: "Opens Connection Manager handles and enumerates network interfaces.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
 	{UUID: mustGUID("b37f900a-eae4-4304-a2ab-12bb668c0188"), Version: v(1, 0), Name: "ConnectionManagerNotifications", Title: "Connection Manager Notifications", Description: "Registers for and reads Connection Manager notifications.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
+	{UUID: mustGUID("b3781086-6a54-489b-91c8-51d067172ab7"), Version: v(1, 0), Name: "ConnectionManagerPowerReferences", Title: "Connection Manager Power References", Description: "Manages power handles and network interface references.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
 	{UUID: mustGUID("e7f76134-9ef5-4949-a2d6-3368cc0988f3"), Version: v(1, 0), Name: "ConnectionManagerStandby", Title: "Connection Manager Standby", Description: "Handles connected standby and network quiet state.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
 
 	// Diagnostic telemetry and print notifications.
