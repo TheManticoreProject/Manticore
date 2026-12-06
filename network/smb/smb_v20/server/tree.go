@@ -1,8 +1,10 @@
 package server
 
 import (
+	"path/filepath"
 	"strings"
 
+	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 )
@@ -22,6 +24,7 @@ type Tree struct {
 	id             uint32
 	Share          *Share
 	pathScope      *Share
+	nativeRoot     smb1.DirectoryRootPathProvider
 	restrictWrites bool
 }
 
@@ -30,6 +33,46 @@ func (t *Tree) namespace() *Share {
 		return t.pathScope
 	}
 	return t.Share
+}
+
+func (t *Tree) namespaceRoot() (string, error) {
+	if t.nativeRoot == nil {
+		return "", nil
+	}
+	root, err := t.nativeRoot.DirectoryRootPath()
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(root) {
+		return "", smb1.ErrAccessDenied
+	}
+	return root, nil
+}
+
+func (t *Tree) namespacePaths(path string) (spelling, entry string, err error) {
+	entry = directoryEntryPath(t.Share.FS, path)
+	root, err := t.namespaceRoot()
+	if err != nil || root == "" {
+		return path, entry, err
+	}
+	return filepath.ToSlash(filepath.Join(root, path)), filepath.ToSlash(filepath.Join(root, entry)), nil
+}
+
+// relativeNamespacePath turns a registry key into a rooted backend operand.
+// In particular, a wider export can move an entry outside a narrower one.
+func (t *Tree) relativeNamespacePath(path string) (string, error) {
+	root, err := t.namespaceRoot()
+	if err != nil || root == "" {
+		return path, err
+	}
+	relative, err := filepath.Rel(root, filepath.FromSlash(path))
+	if err != nil || !filepath.IsLocal(relative) {
+		return "", smb1.ErrAccessDenied
+	}
+	if relative == "." {
+		return "", nil
+	}
+	return filepath.ToSlash(relative), nil
 }
 
 func (s *Share) accessFor(session *Session) ShareAccess {
@@ -77,7 +120,7 @@ func (c *Connection) treeConnect(r *request, resp *response) nt_status.NT_STATUS
 		if access != ShareAccessReadOnly && access != ShareAccessReadWrite {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
-		tree.Share, tree.pathScope = share.Share, share.pathScope
+		tree.Share, tree.pathScope, tree.nativeRoot = share.Share, share.pathScope, share.nativeRoot
 		tree.restrictWrites = access == ShareAccessReadOnly
 		answer.ShareType = commands.SMB2_SHARE_TYPE_DISK
 		answer.MaximalAccess = fileAllAccess

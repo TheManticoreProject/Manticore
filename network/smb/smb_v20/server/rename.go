@@ -35,7 +35,7 @@ func newOpenRegistry() *openRegistry {
 }
 
 // add records an open.
-func (r *openRegistry) add(open *Open, path string) {
+func (r *openRegistry) add(open *Open, spelling, path string) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.opens[open] = struct{}{}
@@ -47,6 +47,7 @@ func (r *openRegistry) add(open *Open, path string) {
 	}
 	link.count++
 	open.link = link
+	open.spelling = spelling
 }
 
 func directoryEntryPath(fs smb1.FileSystem, path string) string {
@@ -108,7 +109,7 @@ func (r *openRegistry) holdsAt(scope *Share, path string) bool {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	for open := range r.opens {
-		if _, under := renamedPath(open.currentPath(), path, path); open.tree.namespace() == scope && under {
+		if _, under := renamedPath(open.spelling, path, path); open.tree.namespace() == scope && under {
 			return true
 		}
 	}
@@ -135,8 +136,7 @@ func (s *Server) renameOpens(scope *Share, from, to, fromEntry, toEntry string) 
 		if open.tree.namespace() != scope {
 			continue
 		}
-		old := open.currentPath()
-		moved, spellingMoved := renamedPath(old, from, to)
+		moved, spellingMoved := renamedPath(open.spelling, from, to)
 		link := open.link
 		entry, entryMoved := renamedPath(link.key.path, fromEntry, toEntry)
 		entryMoved = entryMoved && s.openFiles.links[link.key] == link
@@ -152,20 +152,19 @@ func (s *Server) renameOpens(scope *Share, from, to, fromEntry, toEntry string) 
 		moves = append(moves, pathMove{open: open, path: moved, entry: entry})
 	}
 	for _, move := range moves {
-		open, moved := move.open, move.path
-		old := open.currentPath()
-		oldKey, newKey := fileKey(open.tree.Share, old), fileKey(open.tree.Share, moved)
-		if _, held := s.shareModes.opens[oldKey][open]; held {
-			delete(s.shareModes.opens[oldKey], open)
-			if len(s.shareModes.opens[oldKey]) == 0 {
-				delete(s.shareModes.opens, oldKey)
-			}
-			if s.shareModes.opens[newKey] == nil {
-				s.shareModes.opens[newKey] = make(map[*Open]struct{})
-			}
-			s.shareModes.opens[newKey][open] = struct{}{}
+		open := move.open
+		open.spelling = move.path
+		open.pathGeneration++
+		if open.access&dataRights != 0 {
+			s.shareModes.removeAt(fileKey(open.tree.Share, open.currentPath()), open)
 		}
-		s.byteLocks.renameOpen(open, moved)
+		if moved, err := open.tree.relativeNamespacePath(move.path); err == nil {
+			if open.access&dataRights != 0 {
+				s.shareModes.addAt(fileKey(open.tree.Share, moved), open)
+			}
+			s.byteLocks.renameOpen(open, moved)
+			open.renamed.Store(&moved)
+		}
 		link := open.link
 		if link.key.path != move.entry {
 			if s.openFiles.links[link.key] == link {
@@ -174,7 +173,6 @@ func (s *Server) renameOpens(scope *Share, from, to, fromEntry, toEntry string) 
 			link.key.path = move.entry
 			s.openFiles.links[link.key] = link
 		}
-		open.renamed.Store(&moved)
 	}
 }
 

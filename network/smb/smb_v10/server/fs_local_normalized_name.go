@@ -50,18 +50,22 @@ func (fs *LocalFileSystem) DirectoryEntryPath(path string) (string, error) {
 	return joinPath(parent, name), nil
 }
 
-func (fs *LocalFileSystem) normalizedRelativeName(handle *os.File) (string, error) {
-	held, err := handle.Stat()
-	if err != nil {
-		return "", translate(err)
-	}
+// DirectoryRootPath returns the native name of the held share root.
+func (fs *LocalFileSystem) DirectoryRootPath() (string, error) {
 	root, err := fs.rootDir.Open(".")
 	if err != nil {
 		return "", translate(err)
 	}
 	defer root.Close()
+	return normalizedHostName(root)
+}
 
-	rootName, err := normalizedHostName(root)
+func (fs *LocalFileSystem) normalizedRelativeName(handle *os.File) (string, error) {
+	held, err := handle.Stat()
+	if err != nil {
+		return "", translate(err)
+	}
+	rootName, err := fs.DirectoryRootPath()
 	if err != nil {
 		return "", err
 	}

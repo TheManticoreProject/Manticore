@@ -73,15 +73,20 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	variable := false
 	switch req.InfoType {
 	case commands.SMB2_0_INFO_FILE:
+		path, unlock, err := open.lockBackendPath()
+		if err != nil {
+			return smb1.StatusForFSError(err)
+		}
+		defer unlock()
 		class := infoclass.FileInformationClass(req.FileInfoClass)
 		if class == infoclass.FileNormalizedNameInformation {
-			return c.queryNormalizedName(open, req.OutputBufferLength, resp)
+			return c.queryNormalizedName(open, path, req.OutputBufferLength, resp)
 		}
 		if class == infoclass.FileCompressionInformation {
 			if req.OutputBufferLength < fileCompressionInformationSize {
 				return nt_status.NT_STATUS_INFO_LENGTH_MISMATCH
 			}
-			encoded, status = encodeFileCompressionInformation(open)
+			encoded, status = encodeFileCompressionInformation(open, path)
 			break
 		}
 		if class == infoclass.FileIdInformation &&
@@ -89,18 +94,17 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 			return nt_status.NT_STATUS_NOT_SUPPORTED
 		}
 		var attr smb1.FileAttr
-		var err error
 		if open.isDir {
 			// A backend can represent a directory open without an OS handle.
 			// Use the path tracked through SMB renames for directory metadata.
-			attr, err = open.fs().Stat(open.currentPath())
+			attr, err = open.fs().Stat(path)
 		} else {
 			attr, err = open.file.Stat()
 		}
 		if err != nil {
 			return smb1.StatusForFSError(err)
 		}
-		encoded, variable, status = c.encodeFileInfo(req.FileInfoClass, open, attr)
+		encoded, variable, status = c.encodeFileInfo(req.FileInfoClass, open, path, attr)
 	case commands.SMB2_0_INFO_FILESYSTEM:
 		class := infoclass.FsInformationClass(req.FileInfoClass)
 		if class == infoclass.FileFsControlInformation || class == infoclass.FileFsObjectIdInformation {
@@ -138,7 +142,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 
 // encodeFileInfo renders a file information class, reporting whether its size
 // depends on the file.
-func (c *Connection) encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, nt_status.NT_STATUS) {
+func (c *Connection) encodeFileInfo(class uint8, open *Open, path string, attr smb1.FileAttr) ([]byte, bool, nt_status.NT_STATUS) {
 	var encoded []byte
 	var err error
 	variable := false
@@ -152,7 +156,7 @@ func (c *Connection) encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr)
 	case infoclass.FileInternalInformation:
 		encoded = binary.LittleEndian.AppendUint64(nil, attr.FileID)
 	case infoclass.FileIdInformation:
-		wire, status := encodeFileIDInformation(open, attr.VolumeID)
+		wire, status := encodeFileIDInformation(open, path, attr.VolumeID)
 		return wire, false, status
 	case infoclass.FileEaInformation:
 		encoded = make([]byte, 4)
@@ -213,10 +217,10 @@ func (c *Connection) encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr)
 
 // encodeFileIDInformation uses a zero ID if the filesystem lacks 128-bit IDs.
 // A provider can report an unavailable ID separately from a backend error.
-func encodeFileIDInformation(open *Open, volumeID uint64) ([]byte, nt_status.NT_STATUS) {
+func encodeFileIDInformation(open *Open, path string, volumeID uint64) ([]byte, nt_status.NT_STATUS) {
 	var fileID [16]byte
 	if provider, ok := open.fs().(smb1.FileIDInformationProvider); ok {
-		nativeVolume, nativeID, err := provider.FileIDInformation(open.currentPath(), open.file)
+		nativeVolume, nativeID, err := provider.FileIDInformation(path, open.file)
 		switch {
 		case err == nil:
 			volumeID, fileID = nativeVolume, nativeID
@@ -230,12 +234,12 @@ func encodeFileIDInformation(open *Open, volumeID uint64) ([]byte, nt_status.NT_
 	return encoded, nt_status.NT_STATUS_SUCCESS
 }
 
-func encodeFileCompressionInformation(open *Open) ([]byte, nt_status.NT_STATUS) {
+func encodeFileCompressionInformation(open *Open, path string) ([]byte, nt_status.NT_STATUS) {
 	provider, ok := open.fs().(smb1.FileCompressionInformationProvider)
 	if !ok {
 		return nil, nt_status.NT_STATUS_NOT_SUPPORTED
 	}
-	info, err := provider.FileCompressionInformation(open.currentPath(), open.file)
+	info, err := provider.FileCompressionInformation(path, open.file)
 	if errors.Is(err, errors.ErrUnsupported) {
 		return nil, nt_status.NT_STATUS_NOT_SUPPORTED
 	}
@@ -250,7 +254,7 @@ func encodeFileCompressionInformation(open *Open) ([]byte, nt_status.NT_STATUS) 
 	return encoded, nt_status.NT_STATUS_SUCCESS
 }
 
-func (c *Connection) queryNormalizedName(open *Open, outputLength uint32, resp *response) nt_status.NT_STATUS {
+func (c *Connection) queryNormalizedName(open *Open, path string, outputLength uint32, resp *response) nt_status.NT_STATUS {
 	// FILE_NAME_INFORMATION requires space for its fixed native structure,
 	// even when the counted name itself is empty.
 	if outputLength < 8 {
@@ -260,7 +264,7 @@ func (c *Connection) queryNormalizedName(open *Open, outputLength uint32, resp *
 	if c.dialect != dialects.SMB2_DIALECT_3_1_1 || !ok {
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}
-	name, err := provider.NormalizedName(open.currentPath(), open.file)
+	name, err := provider.NormalizedName(path, open.file)
 	if errors.Is(err, errors.ErrUnsupported) {
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}
@@ -399,13 +403,18 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		if basic.Unmarshal(req.Buffer) != nil {
 			return nt_status.NT_STATUS_INVALID_PARAMETER
 		}
+		path, unlock, pathErr := open.lockBackendPath()
+		if pathErr != nil {
+			return smb1.StatusForFSError(pathErr)
+		}
+		defer unlock()
 		// A zero timestamp leaves that one alone.
 		attr := smb1.FileAttr{
 			Created: timeOf(basic.CreationTime), Accessed: timeOf(basic.LastAccessTime),
 			Modified: timeOf(basic.LastWriteTime), Changed: timeOf(basic.ChangeTime),
 			ReadOnly: basic.FileAttributes&fileflags.FILE_ATTRIBUTE_READONLY != 0,
 		}
-		err = fs.SetAttr(open.currentPath(), attr, smb1.AttrMask{
+		err = fs.SetAttr(path, attr, smb1.AttrMask{
 			ReadOnly: basic.FileAttributes != 0,
 			Created:  !attr.Created.IsZero(), Accessed: !attr.Accessed.IsZero(),
 			Modified: !attr.Modified.IsZero(), Changed: !attr.Changed.IsZero(),
@@ -424,15 +433,18 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		if disposition.Unmarshal(req.Buffer) != nil {
 			return nt_status.NT_STATUS_INVALID_PARAMETER
 		}
-		if disposition.DeletePending && open.isDir {
-			if entries, err := fs.ReadDir(open.currentPath(), ""); err == nil && len(entries) > 0 {
-				return nt_status.NT_STATUS_DIRECTORY_NOT_EMPTY
+		if disposition.DeletePending {
+			path, unlock, pathErr := open.lockBackendPath()
+			if pathErr != nil {
+				return smb1.StatusForFSError(pathErr)
 			}
-		}
-		// A file carrying the read-only attribute cannot be marked for deletion,
-		// [MS-FSA] section 2.1.5.15.3.
-		if disposition.DeletePending && !open.isDir {
-			if attr, err := fs.Stat(open.path); err == nil && attr.ReadOnly {
+			defer unlock()
+			if open.isDir {
+				if entries, err := fs.ReadDir(path, ""); err == nil && len(entries) > 0 {
+					return nt_status.NT_STATUS_DIRECTORY_NOT_EMPTY
+				}
+			} else if attr, err := fs.Stat(path); err == nil && attr.ReadOnly {
+				// [MS-FSA] section 2.1.5.15.3 forbids deleting read-only files.
 				return smb1.StatusForFSError(smb1.ErrCannotDelete)
 			}
 		}
@@ -453,15 +465,21 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		scope := open.tree.namespace()
 		scope.pathMutex.Lock()
 		defer scope.pathMutex.Unlock()
-		source := open.currentPath()
 		sourceEntry := open.link.key.path
-		targetEntry := directoryEntryPath(fs, target)
-		if c.server.openFiles.hasPendingEntry(scope, source, sourceEntry, false) {
+		source, pathErr := open.tree.relativeNamespacePath(sourceEntry)
+		if pathErr != nil {
+			return smb1.StatusForFSError(pathErr)
+		}
+		targetSpelling, targetEntry, pathErr := open.tree.namespacePaths(target)
+		if pathErr != nil {
+			return smb1.StatusForFSError(pathErr)
+		}
+		if c.server.openFiles.hasPendingEntry(scope, open.spelling, sourceEntry, false) {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
-		destination, destinationEntry := target, targetEntry
+		destination, destinationEntry := targetSpelling, targetEntry
 		if !rename.ReplaceIfExists {
-			destination = target[:max(strings.LastIndexByte(target, '/'), 0)]
+			destination = targetSpelling[:max(strings.LastIndexByte(targetSpelling, '/'), 0)]
 			destinationEntry = targetEntry[:max(strings.LastIndexByte(targetEntry, '/'), 0)]
 		}
 		if c.server.openFiles.hasPendingEntry(scope, destination, destinationEntry, true) {
@@ -471,13 +489,13 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		// 2.1.5.15.12; [MS-FSCC] 2.4.42: "the target file was open and
 		// ReplaceIfExists is nonzero"). Replacing it anyway would leave those
 		// opens naming the renamed file, and their delete-on-close would delete it.
-		if rename.ReplaceIfExists && source != target && c.server.openFiles.holdsAt(scope, target) {
+		if rename.ReplaceIfExists && open.spelling != targetSpelling && c.server.openFiles.holdsAt(scope, targetSpelling) {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
 		if err = fs.Rename(source, target, rename.ReplaceIfExists); err == nil {
 			// Every open of the file, or of anything beneath a renamed directory,
 			// moves with it, on whichever connection it was opened.
-			c.server.renameOpens(scope, source, target, sourceEntry, targetEntry)
+			c.server.renameOpens(scope, open.spelling, targetSpelling, sourceEntry, targetEntry)
 		}
 	default:
 		return nt_status.NT_STATUS_INVALID_INFO_CLASS
@@ -522,10 +540,15 @@ func (c *Connection) queryDirectory(r *request, resp *response) nt_status.NT_STA
 	if !supportedDirectoryClass(req.FileInformationClass) {
 		return nt_status.NT_STATUS_INVALID_INFO_CLASS
 	}
+	path, unlock, err := open.lockBackendPath()
+	if err != nil {
+		return smb1.StatusForFSError(err)
+	}
+	defer unlock()
 
 	restart := req.Flags&(commands.SMB2_RESTART_SCANS|commands.SMB2_REOPEN) != 0
 	if open.search == nil || restart {
-		entries, err := open.fs().ReadDir(open.currentPath(), req.FileName)
+		entries, err := open.fs().ReadDir(path, req.FileName)
 		if err != nil {
 			return smb1.StatusForFSError(err)
 		}
@@ -536,7 +559,7 @@ func (c *Connection) queryDirectory(r *request, resp *response) nt_status.NT_STA
 		// (or none). A wildcard query of an otherwise empty directory therefore
 		// lists "." and "..", as Windows does, rather than STATUS_NO_SUCH_FILE.
 		var dots []smb1.DirEntry
-		for _, dot := range smb1.SynthesizeDotEntries(open.fs(), open.currentPath()) {
+		for _, dot := range smb1.SynthesizeDotEntries(open.fs(), path) {
 			if smb1.MatchPattern(req.FileName, dot.Attr.Name) {
 				dots = append(dots, dot)
 			}
