@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"os"
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -50,6 +51,10 @@ type Open struct {
 	search        *search
 	quotaScanned  bool
 	notifies      []*pendingNotify
+
+	// deleteEntry identifies the name opened for DELETE access, including a
+	// final symlink that can name the same file as a different entry.
+	deleteEntry os.FileInfo
 
 	// pipe is set on a named-pipe open on IPC$, which has no file.
 	pipe *pipeOpen
@@ -167,6 +172,14 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		file.Close()
 		c.server.shareModes.release(open)
 		return smb1.StatusForFSError(smb1.ErrCannotDelete)
+	}
+	if entries, ok := share.FS.(smb1.DirectoryEntryProvider); ok && access&fileflags.DELETE != 0 {
+		open.deleteEntry, err = entries.Lstat(path)
+		if err != nil {
+			file.Close()
+			c.server.shareModes.release(open)
+			return smb1.StatusForFSError(err)
+		}
 	}
 
 	open.id, open.persistent = c.newFileID()
@@ -349,6 +362,20 @@ func (c *Connection) closeOpen(open *Open) error {
 		return nil
 	}
 	path := open.currentPath()
+	// CLOSE deletes the original directory entry. Different terminal symlinks
+	// can name the same file, so a followed Stat alone cannot verify the name.
+	if entries, ok := share.FS.(smb1.DirectoryEntryProvider); ok && open.deleteEntry != nil {
+		current, err := entries.Lstat(path)
+		if errors.Is(err, smb1.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(open.deleteEntry, current) {
+			return nil
+		}
+	}
 	// An alias on a case-insensitive backend can replace the same entry
 	// under a name that the path registry did not match.
 	if original := open.byteLocks.key; original.file != 0 {

@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -248,6 +249,12 @@ type FileCompressionInformationProvider interface {
 // if it cannot determine a canonical name.
 type NormalizedNameProvider interface {
 	NormalizedName(path string, file File) (string, error)
+}
+
+// DirectoryEntryProvider describes the named entry without following a final
+// symlink. The snapshot can be compared later with os.SameFile.
+type DirectoryEntryProvider interface {
+	Lstat(path string) (os.FileInfo, error)
 }
 
 // VolumeMetadataProvider queries FileFsControlInformation or
