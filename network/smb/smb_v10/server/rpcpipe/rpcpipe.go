@@ -66,6 +66,13 @@ type Options struct {
 	// should say rather than failing.
 	Shares func() []ShareEntry
 
+	// ShareDetails supplies the explicitly configured path, use counts and
+	// security descriptor for authorized NetrShareEnum levels 2 and 502. The
+	// basic share list supplies names, types and remarks. The other fields in
+	// the returned template are ignored. Nil leaves these levels unavailable.
+	// The callback may be called concurrently. Its descriptor bytes are copied.
+	ShareDetails func(name string) mssrvs.SHARE_INFO_502_I
+
 	// Services are further RPC interfaces to serve, keyed by pipe name.
 	//
 	// A name that is one of the built-in pipes adds its interfaces to that pipe,
@@ -156,6 +163,7 @@ func newHandler(options Options, srvsvcName string) *Handler {
 	served := map[string][]rpcserver.Service{
 		"srvsvc": {&srvsvcService{
 			shares:        shares,
+			shareDetails:  options.ShareDetails,
 			serverName:    srvsvcName,
 			serverComment: options.ServerComment,
 			versionMajor:  versionMajor,
