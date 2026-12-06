@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"os"
 
 	"github.com/TheManticoreProject/Manticore/logger"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/client"
@@ -72,6 +73,10 @@ func parseArgs() {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	parseArgs()
 
 	client.FileIODebug = debug
@@ -79,7 +84,7 @@ func main() {
 	creds, err := credentials.NewCredentials(authDomain, authUsername, authPassword, authHashes)
 	if err != nil {
 		logger.Warn(fmt.Sprintf("Error creating credentials: %s", err))
-		return
+		return 1
 	}
 
 	// Create a new SMB client
@@ -89,7 +94,7 @@ func main() {
 	err = c.Connect(net.ParseIP(target), 445)
 	if err != nil {
 		fmt.Printf("[error] Error connecting to SMB server: %s\n", err)
-		return
+		return 1
 	} else {
 		fmt.Printf("[info] Connected to SMB server\n")
 	}
@@ -121,13 +126,13 @@ func main() {
 	err = c.SessionSetup(creds)
 	if err != nil {
 		fmt.Printf("[error] Error setting up session: %s\n", err)
-		return
+		return 1
 	}
 
 	err = c.TreeConnect(shareName)
 	if err != nil {
 		fmt.Printf("[error] Error connecting to share %q: %s\n", shareName, err)
-		return
+		return 1
 	}
 	fmt.Printf("[info] Connected to share [%s] (TID 0x%04x)\n", shareName, c.Session.TreeID)
 
@@ -142,13 +147,13 @@ func main() {
 		)
 		if err != nil {
 			fmt.Printf("[error] Error opening file %q for write: %s\n", filePath, err)
-			return
+			return 1
 		}
 		n, err := c.WriteFile(wfid, 0, []byte(writeContent))
 		if err != nil {
 			fmt.Printf("[error] Error writing file %q: %s\n", filePath, err)
 			_ = c.CloseFile(wfid)
-			return
+			return 1
 		}
 		fmt.Printf("[info] Wrote %d bytes to [%s]\n", n, filePath)
 		if err = c.CloseFile(wfid); err != nil {
@@ -166,7 +171,7 @@ func main() {
 	)
 	if err != nil {
 		fmt.Printf("[error] Error opening file %q: %s\n", filePath, err)
-		return
+		return 1
 	}
 	fmt.Printf("[info] Opened file [%s] (FID 0x%04x)\n", filePath, uint16(fid))
 
@@ -175,7 +180,7 @@ func main() {
 	if err != nil {
 		fmt.Printf("[error] Error reading file %q: %s\n", filePath, err)
 		_ = c.CloseFile(fid)
-		return
+		return 1
 	}
 	fmt.Printf("[info] Read %d bytes from [%s]\n", len(contents), filePath)
 
@@ -184,4 +189,5 @@ func main() {
 	}
 
 	fmt.Printf("----- %s -----\n%s\n----- end -----\n", filePath, string(contents))
+	return 0
 }
