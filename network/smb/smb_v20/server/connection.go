@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/logger"
+	"github.com/TheManticoreProject/Manticore/network/netbios/nbt"
 	"github.com/TheManticoreProject/Manticore/network/smb/common/transport"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
@@ -20,6 +21,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/securitymode"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
+	"github.com/TheManticoreProject/Manticore/network/tcp"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 )
 
@@ -489,18 +491,57 @@ func (c *Connection) responseHeader(r *request, resp *response, status nt_status
 	return h
 }
 
-// sendResponses frames the responses as one, possibly compounded, message: each
-// segment is padded to 8 bytes and signed on its own, and the whole message is
-// encrypted when the requests were.
+// sendResponses groups successive responses within the active transport's
+// frame limit (MS-SMB2 3.3.4.1.3).
 func (c *Connection) sendResponses(responses []*response, encryptedBy *Session) error {
-	var frame []byte
-	segments := make([][]byte, len(responses))
+	limit := tcp.MaxDirectTCPFrameLength
+	if _, netbios := c.transport.(*nbt.NBTTransport); netbios {
+		limit = nbt.MaxSessionMessageLength
+	}
+	if encryptedBy != nil {
+		limit -= security.TransformHeaderSize
+	}
+	bodies := make([][]byte, len(responses))
 	for i, resp := range responses {
 		body, err := resp.command.Marshal()
 		if err != nil {
 			return fmt.Errorf("failed to marshal the %s response: %v", resp.header.Command, err)
 		}
+		if len(body) > limit-header.SMB2_HEADER_SIZE {
+			return fmt.Errorf("SMB2 %s response exceeds the %d-byte frame limit", resp.header.Command, limit)
+		}
+		bodies[i] = body
+	}
+	start, size := 0, 0
+	for i, body := range bodies {
 		length := header.SMB2_HEADER_SIZE + len(body)
+		// Adding a response makes the preceding last segment require padding.
+		padded := (size + 7) &^ 7
+		if padded+length > limit {
+			if err := c.sendResponseFrame(responses[start:i], bodies[start:i], size, encryptedBy); err != nil {
+				return err
+			}
+			responses[i].header.Flags &^= flags.SMB2_FLAGS_RELATED_OPERATIONS
+			start, padded = i, 0
+		}
+		size = padded + length
+	}
+	if size == 0 {
+		return nil
+	}
+	return c.sendResponseFrame(responses[start:], bodies[start:], size, encryptedBy)
+}
+
+// sendResponseFrame signs each segment and encrypts the frame as a whole when
+// the request used encryption. Response callbacks run after their frame is sent.
+func (c *Connection) sendResponseFrame(responses []*response, bodies [][]byte, size int, encryptedBy *Session) error {
+	frame := make([]byte, size)
+	segments := make([][]byte, len(responses))
+	offset := 0
+	for i, resp := range responses {
+		body := bodies[i]
+		length := header.SMB2_HEADER_SIZE + len(body)
+		resp.header.NextCommand = 0
 		if i < len(responses)-1 {
 			length = (length + 7) &^ 7
 			resp.header.NextCommand = uint32(length)
@@ -509,7 +550,7 @@ func (c *Connection) sendResponses(responses []*response, encryptedBy *Session) 
 		if err != nil {
 			return err
 		}
-		segment := make([]byte, length)
+		segment := frame[offset : offset+length]
 		copy(segment, hdr)
 		copy(segment[header.SMB2_HEADER_SIZE:], body)
 
@@ -517,7 +558,7 @@ func (c *Connection) sendResponses(responses []*response, encryptedBy *Session) 
 			security.Sign(c.dialect, c.signingAlgorithm, resp.session.signingKey, segment)
 		}
 		segments[i] = segment
-		frame = append(frame, segment...)
+		offset += length
 	}
 
 	if encryptedBy != nil {
