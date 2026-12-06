@@ -33,8 +33,8 @@ const (
 // SMB2 signing algorithm IDs (MS-SMB2 2.2.3.1.7).
 const (
 	SMB2_SIGNING_ALG_HMAC_SHA256 = 0x0000
-	SMB2_SIGNING_ALG_AES_CMAC   = 0x0001
-	SMB2_SIGNING_ALG_AES_GMAC   = 0x0002
+	SMB2_SIGNING_ALG_AES_CMAC    = 0x0001
+	SMB2_SIGNING_ALG_AES_GMAC    = 0x0002
 )
 
 // SMB2 compression algorithm IDs (MS-SMB2 2.2.3.1.3).
@@ -160,13 +160,13 @@ func parseNegotiateContexts(data []byte, headerRelativeOffset int, count int) ([
 const SMB2_ACCEPT_TRANSPORT_LEVEL_SECURITY = 0x00000001
 
 // NewNetnameContext builds an SMB2_NETNAME_NEGOTIATE_CONTEXT_ID context
-// carrying the server name as a null-terminated UTF-16LE string (MS-SMB2
-// 2.2.3.1.4). Virtual-hosted servers use this to select the correct node.
+// carrying the server name as a length-delimited UTF-16LE string (MS-SMB2
+// 2.2 and 2.2.3.1.4). Virtual-hosted servers use it to select the correct node.
 func NewNetnameContext(serverName string) *NegotiateContext {
-	encoded := utf16LEEncode(serverName)
-	data := make([]byte, len(encoded)+2) // +2 for UTF-16 null terminator
-	copy(data, encoded)
-	return &NegotiateContext{ContextType: SMB2_NETNAME_NEGOTIATE_CONTEXT_ID, Data: data}
+	return &NegotiateContext{
+		ContextType: SMB2_NETNAME_NEGOTIATE_CONTEXT_ID,
+		Data:        utf16LEEncode(serverName),
+	}
 }
 
 // NewTransportCapabilitiesContext builds an SMB2_TRANSPORT_CAPABILITIES context
