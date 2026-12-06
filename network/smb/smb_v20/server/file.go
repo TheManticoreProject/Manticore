@@ -328,6 +328,10 @@ func (c *Connection) closeOpen(open *Open) error {
 	if open.pipe != nil {
 		return open.pipe.session.Close()
 	}
+	if open.deleteOnClose {
+		c.server.renameDeleteMutex.Lock()
+		defer c.server.renameDeleteMutex.Unlock()
+	}
 	c.server.openFiles.remove(open)
 	c.cleanupNotifies(open)
 	c.server.oplocks.release(open)
@@ -338,10 +342,38 @@ func (c *Connection) closeOpen(open *Open) error {
 	if !open.deleteOnClose {
 		return nil
 	}
-	if open.isDir {
-		return open.fs().Rmdir(open.currentPath())
+	// Keep CREATE from reusing the name before the deletion is recorded.
+	share := open.tree.Share
+	share.pathMutex.Lock()
+	defer share.pathMutex.Unlock()
+	if open.byteLocks.pathDeleted {
+		return nil
 	}
-	return open.fs().Remove(open.currentPath())
+	path := open.currentPath()
+	// An alias on a case-insensitive backend can replace the same entry
+	// under a name that the path registry did not match.
+	if original := open.byteLocks.key; original.file != 0 {
+		attr, err := share.FS.Stat(path)
+		if errors.Is(err, smb1.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if current := lockFileIdentity(open, attr); current.file != 0 && current != original {
+			return nil
+		}
+	}
+	var err error
+	if open.isDir {
+		err = share.FS.Rmdir(path)
+	} else {
+		err = share.FS.Remove(path)
+	}
+	if err == nil && open.byteLocks.key.share != nil {
+		c.server.byteLocks.removePath(open.byteLocks)
+	}
+	return err
 }
 
 // read answers READ.

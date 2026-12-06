@@ -68,6 +68,9 @@ type fileByteRangeLocks struct {
 	// Membership and renames are protected by the registry mutex.
 	key       byteRangeFile
 	openCount int
+
+	// Only path-keyed opens use this state, under Server.renameDeleteMutex.
+	pathDeleted bool
 }
 
 func newByteRangeLocks() *byteRangeLocks {
@@ -207,6 +210,17 @@ func (t *byteRangeLocks) renameOpen(open *Open, path string) {
 	delete(t.files, f.key)
 	f.key.path = path
 	t.files[f.key] = f
+}
+
+// removePath detaches the deleted entry from its fallback path. The earlier
+// opens keep their own lock state. A later CREATE of the same name starts fresh.
+func (t *byteRangeLocks) removePath(f *fileByteRangeLocks) {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+	f.pathDeleted = true
+	if t.files[f.key] == f {
+		delete(t.files, f.key)
+	}
 }
 
 // lock answers LOCK operations on a disk file.

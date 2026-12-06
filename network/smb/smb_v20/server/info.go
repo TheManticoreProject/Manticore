@@ -440,6 +440,8 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 			return nt_status.NT_STATUS_OBJECT_NAME_INVALID
 		}
 		c.server.oplocks.breakOthers(open)
+		c.server.renameDeleteMutex.Lock()
+		defer c.server.renameDeleteMutex.Unlock()
 		open.tree.Share.pathMutex.Lock()
 		defer open.tree.Share.pathMutex.Unlock()
 		source := open.currentPath()
