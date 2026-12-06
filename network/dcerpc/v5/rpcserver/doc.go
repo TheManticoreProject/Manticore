@@ -36,8 +36,8 @@
 //
 // # Authentication
 //
-// An endpoint refuses authenticated binds unless EnableNTLM configured it. With
-// NTLM enabled it accepts RPC_C_AUTHN_WINNT (auth_type 10) at the connect,
+// An endpoint accepts authenticated binds for its configured providers. With
+// EnableNTLM it accepts RPC_C_AUTHN_WINNT (auth_type 10) at the connect,
 // packet, integrity and privacy levels: the bind_ack carries the CHALLENGE, the
 // client's AUTH3 carries the AUTHENTICATE, which is verified against
 // NTLMAuth.CredentialLookup, and at the packet levels every request fragment is
@@ -48,6 +48,11 @@
 // alter_context PDUs carrying the same security context and protection level.
 // Protected NTLM calls use full-PDU signatures. Windows negotiates header
 // signing for integrity and privacy calls.
+//
+// EnableKerberos accepts RPC_C_AUTHN_GSS_KERBEROS (auth_type 16) at CONNECT
+// for the configured service principal. It verifies the ticket and
+// authenticator, including replay checks, before serving a call. A native
+// Windows DCE-style exchange completes in an authenticated alter_context.
 //
 // Requests on an association with incomplete authentication or a bad verifier
 // are faulted with nca_s_fault_access_denied. The call level (3) is refused, as

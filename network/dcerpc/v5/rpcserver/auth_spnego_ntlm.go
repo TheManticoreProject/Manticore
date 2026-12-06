@@ -31,18 +31,6 @@ func (s *authState) startSPNEGONTLM(token []byte) ([]byte, error) {
 	return (&spnego.SecurityBlob{Data: reply}).Marshal()
 }
 
-func (a *Association) continueSPNEGONTLM(trailer *pdu.SecTrailer, token []byte) (*authState, []byte, error) {
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
-	state := a.auth
-	if state == nil || state.authType != pdu.AuthTypeGSSNegotiate || state.established ||
-		trailer.AuthType != state.authType || trailer.AuthLevel != state.authLevel || trailer.AuthContextID != state.contextID {
-		return nil, nil, fmt.Errorf("SPNEGO continuation does not match a pending security context")
-	}
-	reply, err := state.nextSPNEGONTLM(token)
-	return state, reply, err
-}
-
 func (s *authState) nextSPNEGONTLM(token []byte) ([]byte, error) {
 	var wrapper spnego.SecurityBlob
 	if n, err := wrapper.Unmarshal(token); err != nil || n != len(token) {

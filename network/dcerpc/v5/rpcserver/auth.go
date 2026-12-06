@@ -11,6 +11,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/security"
 	"github.com/TheManticoreProject/Manticore/logger"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
 )
 
 // NTLMAuth configures the NTLM-authenticated binds an endpoint accepts
@@ -62,6 +63,7 @@ type authState struct {
 	authLevel uint8
 	contextID uint32
 	acceptor  *spnego.AcceptContext
+	kerberos  *gssapi.SecContext
 	// sec protects requests and responses after credential verification.
 	sec *security.Context
 	// established records a verified security exchange.
@@ -71,15 +73,42 @@ type authState struct {
 	offeredMechanisms []asn1.ObjectIdentifier
 }
 
+func (a *Association) continueAuth(trailer *pdu.SecTrailer, token []byte) (*authState, []byte, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	state := a.auth
+	if state == nil || state.established ||
+		trailer.AuthType != state.authType || trailer.AuthLevel != state.authLevel || trailer.AuthContextID != state.contextID {
+		return nil, nil, fmt.Errorf("continuation does not match a pending security context")
+	}
+	switch state.authType {
+	case pdu.AuthTypeGSSNegotiate:
+		reply, err := state.nextSPNEGONTLM(token)
+		return state, reply, err
+	case pdu.AuthTypeGSSKerberos:
+		if err := state.kerberos.AcceptDCEReply(token); err != nil {
+			return nil, nil, err
+		}
+		state.kerberos = nil
+		state.established = true
+		return state, nil, nil
+	default:
+		return nil, nil, fmt.Errorf("the bound provider does not continue via alter_context")
+	}
+}
+
 // protectsMessages reports whether the level signs (and possibly seals) every
 // request and response.
 func (s *authState) protectsMessages() bool {
 	return s.authLevel >= pdu.AuthLevelPkt
 }
 
-// startAuth answers the NTLM NEGOTIATE carried by an authenticated bind with a
-// CHALLENGE, and returns the state the bind establishes.
+// startAuth processes the first security token and returns the pending or
+// established state and the token to send in the bind acknowledgment.
 func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte) (*authState, []byte, error) {
+	if trailer.AuthType == pdu.AuthTypeGSSKerberos {
+		return d.startKerberosConnect(trailer, token)
+	}
 	if d.ntlm == nil {
 		return nil, nil, fmt.Errorf("this endpoint accepts no authenticated bind")
 	}
@@ -214,14 +243,14 @@ func (s *authState) unprotectRequest(fragment []byte, header *pdu.Header, object
 	return append([]byte(nil), stub[:len(stub)-int(trailer.AuthPadLength)]...), nil
 }
 
-// stripConnectVerifier checks the sec_trailer of a connect-level request names
-// the bound security context and removes its auth padding from stub.
+// stripConnectVerifier checks the request against the bound security context
+// and protection level, then removes the verifier padding from the stub.
 func (s *authState) stripConnectVerifier(fragment, stub []byte) ([]byte, error) {
 	trailer, _, err := pdu.ExtractAuthVerifier(fragment)
 	if err != nil {
 		return nil, err
 	}
-	if trailer.AuthType != s.authType || trailer.AuthContextID != s.contextID {
+	if trailer.AuthType != s.authType || trailer.AuthLevel != s.authLevel || trailer.AuthContextID != s.contextID {
 		return nil, fmt.Errorf("the request's sec_trailer does not match the bound security context")
 	}
 	if int(trailer.AuthPadLength) > len(stub) {

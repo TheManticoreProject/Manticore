@@ -14,6 +14,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
 )
 
 // Service is one RPC interface a Dispatcher can answer for.
@@ -81,11 +82,12 @@ type Dispatcher struct {
 	// and only read afterwards.
 	services []Service
 
-	// ntlm, set by EnableNTLM, configures authenticated binds. Nil refuses them.
-	ntlm *NTLMAuth
+	// Each enabled provider has endpoint-specific credential configuration.
+	ntlm     *NTLMAuth
+	kerberos *gssapi.AcceptOptions
 
 	// onAcceptContext, set by OnAcceptContext, is invoked with each authenticated
-	// bind's SPNEGO acceptor before its NEGOTIATE is answered, so a relay can drive
+	// raw NTLM bind's acceptor before its NEGOTIATE is answered, so a relay can drive
 	// the exchange — setting ChallengeProvider to source the CHALLENGE from an
 	// upstream target, and CredentialLookup to forward the captured AUTHENTICATE.
 	// Nil leaves the acceptor driven solely by EnableNTLM. It mirrors the SMB
@@ -335,7 +337,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	}
 
 	// A bind starts a security exchange. An authenticated alter_context can
-	// only continue the matching, pending SPNEGO exchange.
+	// only continue the matching, pending GSS exchange.
 	var auth *authState
 	var challengeToken []byte
 	if header.AuthLength > 0 {
@@ -344,12 +346,12 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 			switch {
 			case trailer == nil:
 				err = fmt.Errorf("no security context can be negotiated here")
-			case trailer.AuthType == pdu.AuthTypeGSSNegotiate &&
+			case (trailer.AuthType == pdu.AuthTypeGSSNegotiate || trailer.AuthType == pdu.AuthTypeGSSKerberos) &&
 				(int(header.FragLength) > len(request) ||
 					contextEnd != int(header.FragLength)-len(token)-pdu.SecTrailerSize-int(trailer.AuthPadLength)):
-				err = fmt.Errorf("SPNEGO verifier does not follow the presentation contexts")
+				err = fmt.Errorf("GSS verifier does not follow the presentation contexts")
 			case altering:
-				auth, challengeToken, err = a.continueSPNEGONTLM(trailer, token)
+				auth, challengeToken, err = a.continueAuth(trailer, token)
 			default:
 				auth, challengeToken, err = a.dispatcher.startAuth(trailer, token)
 			}
