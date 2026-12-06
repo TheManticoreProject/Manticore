@@ -53,13 +53,11 @@ var defaultProfile = Profile{
 		dialects.SMB2_DIALECT_3_1_1,
 	},
 
-	// Deliberately short of what a Windows client advertises. The bit omitted
-	// here — persistent handles — stands for a feature this client does not
-	// implement, and claiming a capability that is then refused is a louder
-	// difference than not claiming it.
+	// The client handles DFS, leases, multi-credit operations and encryption.
+	// Network interface discovery alone does not establish additional channels
+	// for a session, so it does not qualify as multichannel support.
 	Capabilities: capabilities.SMB2_GLOBAL_CAP_DFS |
 		capabilities.SMB2_GLOBAL_CAP_LARGE_MTU |
-		capabilities.SMB2_GLOBAL_CAP_MULTI_CHANNEL |
 		capabilities.SMB2_GLOBAL_CAP_ENCRYPTION |
 		capabilities.SMB2_GLOBAL_CAP_LEASING |
 		capabilities.SMB2_GLOBAL_CAP_DIRECTORY_LEASING,
