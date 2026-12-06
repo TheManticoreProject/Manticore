@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/informationlevels"
 )
 
 // ShareType is the Service string a tree connect reports, describing what kind of
@@ -229,6 +231,13 @@ type File interface {
 // with no error. Other errors follow the usual FileSystem contract.
 type FileIDInformationProvider interface {
 	FileIDInformation(path string, file File) (volumeID uint64, fileID [16]byte, err error)
+}
+
+// FileCompressionInformationProvider reports actual compression metadata for
+// an open. The record has the same wire layout in MS-CIFS and MS-FSCC.
+// Return errors.ErrUnsupported when the backend cannot supply the metadata.
+type FileCompressionInformationProvider interface {
+	FileCompressionInformation(path string, file File) (informationlevels.SMB_QUERY_FILE_COMRESSION_INFO, error)
 }
 
 // FileSystem is the storage behind a disk share.
