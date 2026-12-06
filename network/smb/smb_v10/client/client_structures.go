@@ -1,8 +1,8 @@
 package client
 
 import (
-	"github.com/TheManticoreProject/Manticore/network/smb/fingerprint"
 	"net"
+	"runtime"
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/network/smb/common/transport"
@@ -18,11 +18,9 @@ var (
 	// Client.NativeLanMan empty. They must be non-empty: strict servers reject a
 	// session setup whose native strings are blank.
 	//
-	// They come from the fingerprint profile rather than being literals here,
-	// because they reach the wire and describe the sender. They previously read
-	// "Unix" and "Samba", which named a different implementation than this one.
-	DefaultNativeOS     = fingerprint.Default().NativeOS
-	DefaultNativeLanMan = fingerprint.Default().NativeLanMan
+	// The defaults identify the client platform and implementation.
+	DefaultNativeOS     = runtime.GOOS
+	DefaultNativeLanMan = "Manticore"
 )
 
 const (
