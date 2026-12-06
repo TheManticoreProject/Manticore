@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
@@ -80,7 +79,7 @@ func validQuotaSID(sid []byte) bool {
 	return len(sid) >= 8 && sid[0] == 1 && sid[1] <= 15 && len(sid) == 8+4*int(sid[1])
 }
 
-func (c *Connection) queryVolumeQuota(r *request, open *Open, req *commands.QueryInfoRequest, resp *response) nt_status.NT_STATUS {
+func queryVolumeQuota(open *Open, req *commands.QueryInfoRequest, resp *response) nt_status.NT_STATUS {
 	query, ok := parseQuotaQuery(req.Input)
 	if !ok {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
@@ -94,11 +93,7 @@ func (c *Connection) queryVolumeQuota(r *request, open *Open, req *commands.Quer
 	const maxQuotaOutput = tcp.MaxDirectTCPFrameLength - header.SMB2_HEADER_SIZE -
 		(commands.QueryInfoResponseStructureSize - 1) - 7 - security.TransformHeaderSize
 	size := req.OutputBufferLength
-	if size > min(c.maxTransactSize, maxQuotaOutput) {
-		return nt_status.NT_STATUS_INVALID_PARAMETER
-	}
-	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) &&
-		max(uint64(len(req.Input)), uint64(size)) > uint64(max(r.header.CreditCharge, 1))*65536 {
+	if size > maxQuotaOutput {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	if len(query.sidList) == 0 && len(query.startSID) == 0 && !open.quotaScanned {

@@ -11,6 +11,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
@@ -60,6 +61,16 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	if !status.IsSuccess() {
 		return status
 	}
+	// MS-SMB2 3.3.5.20 applies these limits before class-specific processing.
+	if req.OutputBufferLength > c.maxTransactSize {
+		return nt_status.NT_STATUS_INVALID_PARAMETER
+	}
+	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
+		payload := max(uint64(len(req.Input)), uint64(req.OutputBufferLength))
+		if payload > uint64(max(r.header.CreditCharge, 1))<<16 {
+			return nt_status.NT_STATUS_INVALID_PARAMETER
+		}
+	}
 
 	var encoded []byte
 	variable := false
@@ -107,7 +118,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	case commands.SMB2_0_INFO_SECURITY:
 		return c.queryDiskSecurity(open, req, resp)
 	case commands.SMB2_0_INFO_QUOTA:
-		return c.queryVolumeQuota(r, open, req, resp)
+		return queryVolumeQuota(open, req, resp)
 	default:
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}
@@ -116,7 +127,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	}
 
 	// A fixed-size class that does not fit is refused; a variable one is cut.
-	if len(encoded) > int(req.OutputBufferLength) {
+	if uint64(len(encoded)) > uint64(req.OutputBufferLength) {
 		if !variable {
 			return nt_status.NT_STATUS_INFO_LENGTH_MISMATCH
 		}
