@@ -37,6 +37,7 @@ func (c *Connection) treeConnect(r *request, resp *response) nt_status.NT_STATUS
 	switch share := c.server.share(name); {
 	case strings.EqualFold(name, ipcShareName):
 		answer.ShareType = commands.SMB2_SHARE_TYPE_PIPE
+		answer.ShareFlags = commands.SMB2_SHAREFLAG_NO_CACHING
 		answer.MaximalAccess = fileReadAccess
 	case share != nil:
 		tree.Share = share
@@ -49,7 +50,7 @@ func (c *Connection) treeConnect(r *request, resp *response) nt_status.NT_STATUS
 		return nt_status.NT_STATUS_BAD_NETWORK_NAME
 	}
 	if r.session.encryptData {
-		answer.ShareFlags = commands.SMB2_SHAREFLAG_ENCRYPT_DATA
+		answer.ShareFlags |= commands.SMB2_SHAREFLAG_ENCRYPT_DATA
 	}
 
 	c.nextTreeID++
