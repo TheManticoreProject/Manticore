@@ -189,6 +189,9 @@ func (c *Connection) handleFrame(frame []byte) error {
 		if err != nil {
 			return err
 		}
+		if err := validateEncryptedRequestSessions(plaintext, session.id); err != nil {
+			return err
+		}
 		frame, encryptedBy = plaintext, session
 	}
 
@@ -203,6 +206,9 @@ func (c *Connection) handleFrame(frame []byte) error {
 		r, next, err := c.decodeRequest(frame[offset:], encryptedBy != nil)
 		if err != nil {
 			return err
+		}
+		if encryptedBy != nil && r.header.Flags.IsRelatedOperations() {
+			r.header.SessionId = encryptedBy.id
 		}
 
 		resp, status, err := c.process(r, previous, previousStatus)
@@ -229,22 +235,55 @@ func (c *Connection) handleFrame(frame []byte) error {
 	return c.sendResponses(responses, encryptedBy)
 }
 
+// validateEncryptedRequestSessions scans every header before any operation
+// dispatches. MS-SMB2 3.3.5.2.1.1 binds unrelated operations to the transform
+// session and forbids a related operation at the start of the frame.
+func validateEncryptedRequestSessions(frame []byte, sessionID uint64) error {
+	var h header.Header
+	for offset := 0; ; {
+		next, err := decodeRequestHeader(frame[offset:], &h)
+		if err != nil {
+			return err
+		}
+		if h.Flags.IsRelatedOperations() {
+			if offset == 0 {
+				return fmt.Errorf("encrypted frame starts with a related SMB2 request")
+			}
+		} else if h.SessionId != sessionID {
+			return fmt.Errorf("SMB2 request session does not match the encryption transform")
+		}
+		if next == 0 {
+			return nil
+		}
+		offset += next
+	}
+}
+
+func decodeRequestHeader(data []byte, h *header.Header) (int, error) {
+	if _, err := h.Unmarshal(data); err != nil {
+		return 0, err
+	}
+	if h.ProtocolId != header.SMB2ProtocolId || h.StructureSize != header.SMB2_HEADER_STRUCTURE_SIZE || h.IsResponse() {
+		return 0, fmt.Errorf("malformed SMB2 request header")
+	}
+	next := int(h.NextCommand)
+	if next != 0 && (next < header.SMB2_HEADER_SIZE || next > len(data) || next%8 != 0) {
+		return 0, fmt.Errorf("compounded request offset %d is invalid", next)
+	}
+	return next, nil
+}
+
 // decodeRequest decodes the request at the start of data and returns the offset
 // of the next compounded one, or zero for the last.
 func (c *Connection) decodeRequest(data []byte, encrypted bool) (*request, int, error) {
 	h := header.NewHeader()
-	if _, err := h.Unmarshal(data); err != nil {
+	next, err := decodeRequestHeader(data, h)
+	if err != nil {
 		return nil, 0, err
-	}
-	if h.ProtocolId != header.SMB2ProtocolId || h.StructureSize != header.SMB2_HEADER_STRUCTURE_SIZE || h.IsResponse() {
-		return nil, 0, fmt.Errorf("malformed SMB2 request header")
 	}
 
 	end := len(data)
-	if next := int(h.NextCommand); next != 0 {
-		if next < header.SMB2_HEADER_SIZE || next > len(data) || next%8 != 0 {
-			return nil, 0, fmt.Errorf("compounded request offset %d is invalid", next)
-		}
+	if next != 0 {
 		end = next
 	}
 
@@ -254,7 +293,7 @@ func (c *Connection) decodeRequest(data []byte, encrypted bool) (*request, int, 
 			r.command = command
 		}
 	}
-	return r, int(h.NextCommand), nil
+	return r, next, nil
 }
 
 // process validates a request against the connection state, runs its handler
@@ -277,7 +316,9 @@ func (c *Connection) process(r, previous *request, previousStatus nt_status.NT_S
 	}
 
 	if h.Flags.IsRelatedOperations() && previous != nil {
-		h.SessionId = previous.header.SessionId
+		if !r.encrypted {
+			h.SessionId = previous.header.SessionId
+		}
 		h.TreeId = previous.header.TreeId
 		r.fileID = previous.fileID
 	}

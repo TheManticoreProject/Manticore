@@ -104,7 +104,8 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		return nt_status.NT_STATUS_OBJECT_NAME_INVALID
 	}
 
-	access, status := grantedAccess(req.DesiredAccess, share.ReadOnly)
+	readOnly := r.tree.readOnly()
+	access, status := grantedAccess(req.DesiredAccess, readOnly)
 	if !status.IsSuccess() {
 		return status
 	}
@@ -123,7 +124,7 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		return status
 	}
 	deleteOnClose := req.CreateOptions&fileflags.FILE_DELETE_ON_CLOSE != 0
-	if deleteOnClose && access&fileflags.DELETE == 0 || share.ReadOnly && (flags.Create || flags.Truncate) {
+	if deleteOnClose && access&fileflags.DELETE == 0 || readOnly && (flags.Create || flags.Truncate) {
 		return nt_status.NT_STATUS_ACCESS_DENIED
 	}
 
@@ -179,8 +180,6 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	answer.CreationTime, answer.LastAccessTime = filetime(attr.Created), filetime(attr.Accessed)
 	answer.LastWriteTime, answer.ChangeTime = filetime(attr.Modified), filetime(attr.Changed)
 	maximalAccess, requested := maximalAccessContext(requestContexts, answer.ChangeTime, func() (uint32, nt_status.NT_STATUS) {
-		backend, supportsReadOnly := share.FS.(interface{ IsReadOnly() bool })
-		readOnly := share.ReadOnly || (supportsReadOnly && backend.IsReadOnly())
 		access, status := grantedAccess(maximumAllowed, readOnly)
 		if attr.ReadOnly && !attr.IsDir {
 			access &^= writeDataRights

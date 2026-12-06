@@ -19,8 +19,33 @@ const (
 
 // Tree is a tree connect: a session's attachment to a share. A nil Share is IPC$.
 type Tree struct {
-	id    uint32
-	Share *Share
+	id             uint32
+	Share          *Share
+	restrictWrites bool
+}
+
+func (s *Share) accessFor(session *Session) ShareAccess {
+	if s.AccessPolicy != nil {
+		identity := ShareIdentity{
+			IsGuest: session.IsGuest, IsAnonymous: session.IsAnonymous,
+		}
+		if !identity.IsGuest && !identity.IsAnonymous {
+			identity.Domain, identity.Username = session.Domain, session.Username
+		}
+		return s.AccessPolicy(identity)
+	}
+	if session.IsGuest || session.IsAnonymous {
+		return ShareAccessDenied
+	}
+	return ShareAccessReadWrite
+}
+
+func (t *Tree) readOnly() bool {
+	if t.restrictWrites || t.Share.ReadOnly {
+		return true
+	}
+	backend, ok := t.Share.FS.(interface{ IsReadOnly() bool })
+	return ok && backend.IsReadOnly()
 }
 
 // treeConnect answers TREE_CONNECT (MS-SMB2 3.3.5.7).
@@ -40,10 +65,15 @@ func (c *Connection) treeConnect(r *request, resp *response) nt_status.NT_STATUS
 		answer.ShareFlags = commands.SMB2_SHAREFLAG_NO_CACHING
 		answer.MaximalAccess = fileReadAccess
 	case share != nil:
+		access := share.accessFor(r.session)
+		if access != ShareAccessReadOnly && access != ShareAccessReadWrite {
+			return nt_status.NT_STATUS_ACCESS_DENIED
+		}
 		tree.Share = share
+		tree.restrictWrites = access == ShareAccessReadOnly
 		answer.ShareType = commands.SMB2_SHARE_TYPE_DISK
 		answer.MaximalAccess = fileAllAccess
-		if share.ReadOnly {
+		if tree.readOnly() {
 			answer.MaximalAccess = fileReadAccess
 		}
 	default:

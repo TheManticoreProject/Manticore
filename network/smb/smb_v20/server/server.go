@@ -48,6 +48,7 @@ type Config struct {
 
 	// AllowGuest admits an identity that cannot be verified as a guest, and
 	// AllowAnonymous a null session. Neither has a key, so neither can sign.
+	// Disk shares require an explicit AccessPolicy to admit these sessions.
 	AllowGuest     bool
 	AllowAnonymous bool
 
@@ -109,6 +110,24 @@ const (
 	DefaultIdleTimeout              = 15 * time.Minute
 )
 
+// ShareIdentity is the session identity presented to a disk-share access policy.
+// Domain and Username are empty for guest and anonymous sessions.
+type ShareIdentity struct {
+	Domain      string
+	Username    string
+	IsGuest     bool
+	IsAnonymous bool
+}
+
+// ShareAccess is the access a policy grants to a session on a disk share.
+type ShareAccess uint8
+
+const (
+	ShareAccessDenied ShareAccess = iota
+	ShareAccessReadOnly
+	ShareAccessReadWrite
+)
+
 // Share is a disk share. Its FileSystem comes from the SMB1 server package,
 // whose backends both servers share.
 type Share struct {
@@ -120,6 +139,12 @@ type Share struct {
 
 	// ReadOnly refuses every modifying operation.
 	ReadOnly bool
+
+	// AccessPolicy runs when a session connects to this share. A nil policy
+	// admits authenticated sessions and denies guest and anonymous sessions.
+	// ReadOnly and backend restrictions also apply to any granted access.
+	// It may be invoked concurrently for separate connections.
+	AccessPolicy func(ShareIdentity) ShareAccess
 }
 
 // Server is an SMB 2/3 server.
