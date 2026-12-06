@@ -27,6 +27,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ms-protocols/msproto"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
 	dcerpcclient "github.com/TheManticoreProject/Manticore/network/dcerpc/v5/client"
+	"github.com/TheManticoreProject/Manticore/windows/credentials"
 )
 
 // pipeName is the IPC$-relative named pipe ITaskSchedulerService is served over on an SMB
@@ -47,7 +48,7 @@ type PipeDialer = msproto.PipeDialer
 // reached over and, once Connect has run, the single bound \atsvc association that all
 // method calls share. It is a msproto.Session: the association is scoped to one pipe.
 type Client struct {
-	binder    msproto.Binder
+	binder    *msproto.PipeBinder
 	rpc       *dcerpcclient.Client
 	closeRPC  func() error
 	connected bool
@@ -58,9 +59,19 @@ var _ msproto.Session = (*Client)(nil)
 
 // New returns an MS-TSCH client over the given pipe dialer (typically a
 // *network/smb/client.Client). The dialer MUST be connected, authenticated, and
-// tree-connected to IPC$ before Connect is called.
+// tree-connected to IPC$ before Connect is called. Call SetPacketPrivacy before
+// Connect when the scheduler requires DCE/RPC packet privacy.
 func New(dialer PipeDialer) *Client {
 	return &Client{binder: msproto.NewPipeBinder(dialer, pipeName)}
+}
+
+// SetPacketPrivacy requires credential-backed RPC authentication and encryption
+// on the named-pipe association. Call before Connect.
+func (c *Client) SetPacketPrivacy(creds *credentials.Credentials) error {
+	if c.connected {
+		return fmt.Errorf("ms_tsch: set RPC packet privacy before Connect")
+	}
+	return c.binder.SetPacketPrivacy(creds)
 }
 
 // Interface reports the DCE/RPC abstract syntax MS-TSCH speaks (ITaskSchedulerService v1.0).
