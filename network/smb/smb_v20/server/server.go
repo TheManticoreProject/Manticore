@@ -21,12 +21,13 @@ import (
 
 // Config configures a Server. Zero values select the defaults.
 type Config struct {
-	// ServerName, DomainName, DNSComputerName and DNSDomainName are advertised
-	// in the NTLM CHALLENGE. Empty names are omitted.
+	// These names are advertised in the NTLM CHALLENGE. DNSForestName is the
+	// FQDN of the forest, when known. Empty names are omitted.
 	ServerName      string
 	DomainName      string
 	DNSComputerName string
 	DNSDomainName   string
+	DNSForestName   string
 
 	// ServerGUID identifies the server in NEGOTIATE. Zero generates a random one.
 	ServerGUID [16]byte

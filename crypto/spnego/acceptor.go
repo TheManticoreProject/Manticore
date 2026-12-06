@@ -15,6 +15,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/types"
+	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 )
@@ -71,8 +72,8 @@ type AcceptContext struct {
 	// NTLMv2 blob, so they are covered by the response and cannot be changed
 	// after the CHALLENGE is sent.
 	//
-	// Supplying an MsvAvTimestamp here obliges the client to carry a MIC, which
-	// Verify then checks; omit it if the acceptor would rather not require one.
+	// A client should send a MIC when MsvAvTimestamp is present. Verify checks
+	// a MIC that the client includes or announces.
 	TargetInfo []byte
 
 	// ServerChallenge is the 8-byte nonce. The zero value means generate one from
@@ -163,6 +164,21 @@ func NewAcceptContext(targetName string, targetType challenge.TargetType, target
 		TargetType: targetType,
 		TargetInfo: targetInfo,
 	}
+}
+
+// NewLocalAcceptContext prepares an acceptor for a locally generated challenge.
+// A configured domain names the target. Otherwise the computer name names it,
+// as in [MS-NLMP] 3.2.5.1.1.
+func NewLocalAcceptContext(names targetinfo.ServerNames) (*AcceptContext, error) {
+	info, err := names.CurrentTargetInfo()
+	if err != nil {
+		return nil, err
+	}
+	if names.NetBIOSDomainName == "" && names.NetBIOSComputerName != "" {
+		return NewAcceptContext(names.NetBIOSComputerName, challenge.TargetTypeServer, info), nil
+	}
+	// With no configured target, hooks can still supply a domain name.
+	return NewAcceptContext(names.NetBIOSDomainName, challenge.TargetTypeDomain, info), nil
 }
 
 // AcceptNegotiateToken consumes the client's NEGOTIATE token and returns the
