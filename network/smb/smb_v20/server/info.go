@@ -11,7 +11,6 @@ import (
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
@@ -65,11 +64,9 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	if req.OutputBufferLength > c.maxTransactSize {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
-	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
-		payload := max(uint64(len(req.Input)), uint64(req.OutputBufferLength))
-		if payload > uint64(max(r.header.CreditCharge, 1))<<16 {
-			return nt_status.NT_STATUS_INVALID_PARAMETER
-		}
+	payload := max(uint64(len(req.Input)), uint64(req.OutputBufferLength))
+	if !c.hasPayloadCredits(r.header.CreditCharge, payload) {
+		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 
 	var encoded []byte

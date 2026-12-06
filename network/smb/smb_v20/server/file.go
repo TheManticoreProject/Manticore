@@ -12,7 +12,6 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	"github.com/TheManticoreProject/Manticore/network/smb/common/dfs"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/createcontext"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
@@ -383,6 +382,9 @@ func (c *Connection) read(r *request, resp *response) nt_status.NT_STATUS {
 	if !status.IsSuccess() {
 		return status
 	}
+	if !c.hasPayloadCredits(r.header.CreditCharge, uint64(req.Length)) {
+		return nt_status.NT_STATUS_INVALID_PARAMETER
+	}
 	if open.pipe != nil {
 		return c.readPipe(open, req, resp)
 	}
@@ -391,11 +393,6 @@ func (c *Connection) read(r *request, resp *response) nt_status.NT_STATUS {
 	}
 	if status := open.require(readDataRights); !status.IsSuccess() {
 		return status
-	}
-	// A multi-credit connection pays one credit per 64 KiB read (MS-SMB2
-	// 3.3.5.2.5); one without LARGE_MTU was offered 64 KiB at most.
-	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) && uint64(max(r.header.CreditCharge, 1))<<16 < uint64(req.Length) {
-		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	limit := c.negotiatedReadLimit()
 	if req.Length > limit || req.Offset > uint64(math.MaxInt64)-uint64(req.Length) {
@@ -432,6 +429,9 @@ func (c *Connection) write(r *request, resp *response) nt_status.NT_STATUS {
 	open, status := c.openFor(r, req.FileId)
 	if !status.IsSuccess() {
 		return status
+	}
+	if !c.hasPayloadCredits(r.header.CreditCharge, uint64(len(req.Data))) {
+		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	if open.pipe != nil {
 		return c.writePipe(open, req, resp)
