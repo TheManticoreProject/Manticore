@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/network/netbios"
@@ -50,6 +51,7 @@ const (
 // Source: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-cifs/45170055-a0cd-4910-9228-801d5bf7ac84
 type NBTTransport struct {
 	conn    net.Conn
+	closed  atomic.Bool
 	timeout time.Duration
 
 	// handshake enables the RFC 1002 4.3 session-establishment handshake on
@@ -161,6 +163,7 @@ func (n *NBTTransport) dial(ipaddr net.IP, port int) error {
 		return fmt.Errorf("failed to connect via TCP: %v", err)
 	}
 	n.conn = conn
+	n.closed.Store(false)
 
 	return nil
 }
@@ -455,7 +458,7 @@ func (n *NBTTransport) SetTimeout(d time.Duration) {
 
 // Close terminates the NetBIOS over TCP connection
 func (n *NBTTransport) Close() error {
-	if n.conn != nil {
+	if n.conn != nil && !n.closed.Swap(true) {
 		return n.conn.Close()
 	}
 	return nil
@@ -562,5 +565,5 @@ func (n *NBTTransport) readFrame() (byte, []byte, error) {
 
 // IsConnected returns whether the NetBIOS transport is currently connected
 func (n *NBTTransport) IsConnected() bool {
-	return n.conn != nil
+	return n.conn != nil && !n.closed.Load()
 }
