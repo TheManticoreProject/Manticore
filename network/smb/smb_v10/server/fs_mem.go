@@ -675,6 +675,25 @@ type memoryFile struct {
 	closed bool
 }
 
+// NormalizedName verifies the tracked name still refers to this open's entry.
+// The memory filesystem's keys preserve the exact name on each hard link.
+func (fs *MemoryFileSystem) NormalizedName(path string, file File) (string, error) {
+	memory, ok := file.(*memoryFile)
+	if !ok || memory.fs != fs {
+		return "", errors.ErrUnsupported
+	}
+	fs.mutex.RLock()
+	defer fs.mutex.RUnlock()
+	entry, err := memory.entry()
+	if err != nil {
+		return "", err
+	}
+	if fs.entries[path] != entry {
+		return "", ErrNotFound
+	}
+	return path, nil
+}
+
 // FileCompressionInformation describes the memory backend's uncompressed data.
 func (fs *MemoryFileSystem) FileCompressionInformation(_ string, file File) (informationlevels.SMB_QUERY_FILE_COMRESSION_INFO, error) {
 	var info informationlevels.SMB_QUERY_FILE_COMRESSION_INFO

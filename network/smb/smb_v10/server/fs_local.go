@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -268,7 +269,7 @@ func (fs *LocalFileSystem) Open(path string, flags OpenFlags) (File, error) {
 		if flags.CreateNew {
 			return nil, ErrExists
 		}
-		return &localFile{fs: fs, name: name, directory: true}, nil
+		return fs.openDirectory(name, info), nil
 	} else if statErr == nil && flags.Directory {
 		return nil, ErrNotDirectory
 	} else if statErr == nil && !info.Mode().IsRegular() {
@@ -315,7 +316,8 @@ func (fs *LocalFileSystem) Open(path string, flags OpenFlags) (File, error) {
 		if err := fs.rootDir.Mkdir(name, 0o750); err != nil {
 			return nil, translate(err)
 		}
-		return &localFile{fs: fs, name: name, directory: true}, nil
+		created, _ := fs.rootDir.Lstat(name)
+		return fs.openDirectory(name, created), nil
 	}
 
 	// A create through a dangling link would make the file at the link's
@@ -629,13 +631,39 @@ func serialNumberOf(path string) uint32 {
 	return sum
 }
 
-// localFile is an open handle onto a host file. A directory handle carries no
-// file, because SMB only ever uses one to query metadata.
+// localFile is an open handle onto a host file or directory.
 type localFile struct {
 	fs        *LocalFileSystem
 	file      *os.File
 	name      string // root-relative name
 	directory bool
+
+	// directoryHandle is used only for queries that need to track the opened
+	// directory itself, even when its original path is moved or replaced.
+	directoryHandle *os.File
+}
+
+func (fs *LocalFileSystem) openDirectory(name string, expected os.FileInfo) *localFile {
+	local := &localFile{fs: fs, name: name, directory: true}
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows") || expected == nil || !expected.IsDir() {
+		return local
+	}
+	dir, err := fs.rootDir.OpenRoot(name)
+	if err != nil {
+		return local
+	}
+	defer dir.Close()
+	handle, err := dir.Open(".")
+	if err != nil {
+		return local
+	}
+	info, err := handle.Stat()
+	if err != nil || !os.SameFile(info, expected) {
+		handle.Close()
+		return local
+	}
+	local.directoryHandle = handle
+	return local
 }
 
 func (f *localFile) ReadAt(p []byte, off int64) (int, error) {
@@ -698,6 +726,9 @@ func (f *localFile) Stat() (FileAttr, error) {
 }
 
 func (f *localFile) Close() error {
+	if f.directoryHandle != nil {
+		return translate(f.directoryHandle.Close())
+	}
 	if f.file == nil {
 		return nil
 	}
