@@ -43,17 +43,28 @@ type Binder interface {
 }
 
 // PipeBinder binds an interface over a DCE/RPC named pipe borrowed from an established SMB
-// session. It performs no DCE/RPC-layer authentication: a named pipe inherits the security
-// context of the SMB session it rides on.
+// session. By default it uses the security context of the SMB session.
 type PipeBinder struct {
-	dialer PipeDialer
-	pipe   string
+	dialer             PipeDialer
+	pipe               string
+	packetPrivacyCreds *credentials.Credentials
 }
 
 // NewPipeBinder returns a Binder that opens the given named pipe over dialer for every
 // Bind call. pipe is the IPC$-relative pipe name (e.g. `\srvsvc`, `\winreg`).
 func NewPipeBinder(dialer PipeDialer, pipe string) *PipeBinder {
 	return &PipeBinder{dialer: dialer, pipe: pipe}
+}
+
+// SetPacketPrivacy copies the credentials and requires NTLM RPC packet privacy
+// on subsequent binds. Call before binding.
+func (b *PipeBinder) SetPacketPrivacy(creds *credentials.Credentials) error {
+	if creds == nil || creds.GetUsername() == "" || (creds.GetPassword() == "" && !creds.CanPassTheHash()) {
+		return fmt.Errorf("msproto: RPC packet privacy requires named NTLM credentials with a password or NT hash")
+	}
+	snapshot := *creds
+	b.packetPrivacyCreds = &snapshot
+	return nil
 }
 
 // Bind opens a fresh named-pipe transport and binds s over it.
@@ -63,6 +74,12 @@ func (b *PipeBinder) Bind(s syntax.SyntaxID) (*dcerpcclient.Client, func() error
 		return nil, nil, fmt.Errorf("msproto: open pipe %s: %w", b.pipe, err)
 	}
 	rpc := dcerpcclient.NewClient(transport)
+	if b.packetPrivacyCreds != nil {
+		if err := rpc.SetAuth(pdu.AuthTypeNTLMSSP, pdu.AuthLevelPktPrivacy, b.packetPrivacyCreds); err != nil {
+			_ = rpc.Close()
+			return nil, nil, fmt.Errorf("msproto: configure RPC packet privacy on %s: %w", b.pipe, err)
+		}
+	}
 	if err := rpc.Bind(s); err != nil {
 		// Bind opens the pipe before negotiating, so release it on any failure.
 		_ = rpc.Close()
