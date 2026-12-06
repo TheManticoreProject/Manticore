@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/TheManticoreProject/Manticore/logger"
+	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/createcontext"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message"
@@ -24,9 +25,28 @@ import (
 // oplockTable holds open files' oplocks and leases across connections. A lease
 // keeps its state and epoch as long as it has an open, even after a break.
 type oplockTable struct {
-	mutex      sync.Mutex
-	grants     map[*fileByteRangeLocks]map[*Open]*oplockGrant
-	leaseOpens map[leaseIdentity]int
+	mutex               sync.Mutex
+	grants              map[oplockFile]map[*Open]*oplockGrant
+	leaseOpens          map[leaseIdentity]int
+	directoryLeaseKeys  map[leaseIdentity]oplockFile
+	pendingLeaseCreates map[leaseIdentity]chan struct{}
+}
+
+type directoryLeaseFile struct {
+	store *smb1.MemoryFileSystem
+	id    uint64
+}
+
+type oplockFile struct {
+	ranges    *fileByteRangeLocks
+	directory directoryLeaseFile
+}
+
+func (o *Open) oplockFile() oplockFile {
+	if o.directoryLease.store != nil {
+		return oplockFile{directory: o.directoryLease}
+	}
+	return oplockFile{ranges: o.byteLocks}
 }
 
 // oplockGrant associates an open with a level II oplock or a read lease.
@@ -48,15 +68,46 @@ type leaseIdentity struct {
 // the oplock table mutex. The identity is immutable.
 type readLease struct {
 	identity leaseIdentity
+	parent   [16]byte
 	state    uint32
 	epoch    uint16
 }
 
 func newOplockTable() *oplockTable {
 	return &oplockTable{
-		grants:     make(map[*fileByteRangeLocks]map[*Open]*oplockGrant),
-		leaseOpens: make(map[leaseIdentity]int),
+		grants:              make(map[oplockFile]map[*Open]*oplockGrant),
+		leaseOpens:          make(map[leaseIdentity]int),
+		directoryLeaseKeys:  make(map[leaseIdentity]oplockFile),
+		pendingLeaseCreates: make(map[leaseIdentity]chan struct{}),
 	}
+}
+
+// reserveLeaseCreate keeps the name check and the grant in one transaction
+// for a lease identity, without holding the table lock during backend I/O.
+func (t *oplockTable) reserveLeaseCreate(identity leaseIdentity) func() {
+	for {
+		t.mutex.Lock()
+		if pending := t.pendingLeaseCreates[identity]; pending != nil {
+			t.mutex.Unlock()
+			<-pending
+			continue
+		}
+		done := make(chan struct{})
+		t.pendingLeaseCreates[identity] = done
+		t.mutex.Unlock()
+		return func() {
+			t.mutex.Lock()
+			delete(t.pendingLeaseCreates, identity)
+			close(done)
+			t.mutex.Unlock()
+		}
+	}
+}
+
+func (t *oplockTable) leaseDirectory(identity leaseIdentity) (directoryLeaseFile, bool) {
+	t.mutex.Lock()
+	defer t.mutex.Unlock()
+	return t.directoryLeaseKeys[identity].directory, t.leaseOpens[identity] != 0
 }
 
 // grant answers a CREATE's oplock or lease request, returning the level and the
@@ -67,7 +118,8 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 	if requestedLevel == commands.SMB2_OPLOCK_LEVEL_LEASE {
 		var valid bool
 		lease, valid = requestedLease(c.dialect, requestContexts)
-		if valid && !open.isDir {
+		directoryAllowed := open.directoryLease.store != nil && lease.v2
+		if valid && lease.LeaseState&createcontext.SMB2_LEASE_READ_CACHING != 0 && (!open.isDir || directoryAllowed) {
 			identity = &leaseIdentity{client: c.clientGUID, key: lease.LeaseKey}
 		}
 	}
@@ -76,13 +128,16 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 		// to avoid breaking an existing lease belonging to the same client.
 		t.breakGrants(open, false, identity)
 	}
-	if open.isDir || requestedLevel == commands.SMB2_OPLOCK_LEVEL_NONE {
+	if (open.isDir && identity == nil) || requestedLevel == commands.SMB2_OPLOCK_LEVEL_NONE {
 		return commands.SMB2_OPLOCK_LEVEL_NONE, nil
 	}
-	file := open.byteLocks
-	file.mutex.Lock()
-	defer file.mutex.Unlock()
-	blocked := file.locksIntersectAllocation(open)
+	file := open.oplockFile()
+	blocked := false
+	if file.ranges != nil {
+		file.ranges.mutex.Lock()
+		defer file.ranges.mutex.Unlock()
+		blocked = file.ranges.locksIntersectAllocation(open)
+	}
 
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
@@ -95,6 +150,9 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 		if identity == nil {
 			return commands.SMB2_OPLOCK_LEVEL_NONE, nil
 		}
+		if directory, exists := t.directoryLeaseKeys[*identity]; exists && directory != file {
+			return commands.SMB2_OPLOCK_LEVEL_NONE, nil
+		}
 		g.v2 = lease.v2
 		for _, current := range grants {
 			if current.lease != nil && current.lease.identity == *identity {
@@ -103,7 +161,13 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 			}
 		}
 		if g.lease == nil {
+			if open.isDir && t.leaseOpens[*identity] != 0 {
+				return commands.SMB2_OPLOCK_LEVEL_NONE, nil
+			}
 			g.lease = &readLease{identity: *identity, epoch: lease.Epoch}
+			if open.isDir && lease.LeaseFlags&createcontext.SMB2_LEASE_FLAG_PARENT_LEASE_KEY_SET != 0 {
+				g.lease.parent = lease.ParentLeaseKey
+			}
 		}
 		// A second open uses the existing state and epoch. Only promoting
 		// a lease from NONE to READ advances its epoch here.
@@ -113,7 +177,11 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 		}
 		answer := createcontext.MarshalLeaseV1(lease.LeaseKey, g.lease.state)
 		if lease.v2 {
-			answer = createcontext.MarshalLeaseV2(lease.LeaseKey, g.lease.state, lease.ParentLeaseKey, g.lease.epoch)
+			parent := lease.ParentLeaseKey
+			if open.isDir {
+				parent = g.lease.parent
+			}
+			answer = createcontext.MarshalLeaseV2(lease.LeaseKey, g.lease.state, parent, g.lease.epoch)
 		}
 		contexts = []createcontext.CreateContext{answer}
 		level = commands.SMB2_OPLOCK_LEVEL_LEASE
@@ -127,6 +195,9 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 	}
 	if g.lease != nil {
 		t.leaseOpens[g.lease.identity]++
+		if open.isDir {
+			t.directoryLeaseKeys[g.lease.identity] = file
+		}
 	}
 	g.visible = make(chan struct{})
 	resp.onSent = func([]byte) { close(g.visible) }
@@ -158,7 +229,7 @@ func requestedLease(dialect dialects.Dialect, contexts []createcontext.CreateCon
 		} else {
 			return leaseRequest{}, false
 		}
-		return lease, lease.LeaseState&createcontext.SMB2_LEASE_READ_CACHING != 0
+		return lease, true
 	}
 	return leaseRequest{}, false
 }
@@ -173,7 +244,7 @@ func (t *oplockTable) breakOthers(actor *Open) {
 // The file mutex prevents a new grant between this check and lock acquisition.
 func (t *oplockTable) breakForLock(actor *Open, offset uint64) {
 	t.mutex.Lock()
-	hasGrants := len(t.grants[actor.byteLocks]) != 0
+	hasGrants := len(t.grants[actor.oplockFile()]) != 0
 	t.mutex.Unlock()
 	if hasGrants {
 		attr, err := actor.file.Stat()
@@ -184,14 +255,32 @@ func (t *oplockTable) breakForLock(actor *Open, offset uint64) {
 }
 
 func (t *oplockTable) breakGrants(actor *Open, lockControl bool, requestedLease *leaseIdentity) {
-	type notification struct {
-		grant *oplockGrant
-		epoch uint16
-	}
-	var broken []notification
-	leases := make(map[*readLease]*oplockGrant)
 	t.mutex.Lock()
-	key := actor.byteLocks
+	broken := t.collectBreaks(actor.oplockFile(), actor, lockControl, requestedLease)
+	t.mutex.Unlock()
+	sendOplockBreaks(broken)
+}
+
+func (t *oplockTable) breakDirectory(directory directoryLeaseFile, owner smb1.DirectoryLeaseOwner) {
+	var parent *leaseIdentity
+	if owner.Key != ([16]byte{}) {
+		parent = &leaseIdentity{client: owner.ClientGUID, key: owner.Key}
+	}
+	t.mutex.Lock()
+	broken := t.collectBreaks(oplockFile{directory: directory}, nil, false, parent)
+	t.mutex.Unlock()
+	sendOplockBreaks(broken)
+}
+
+type oplockBreak struct {
+	grants []*oplockGrant
+	epoch  uint16
+}
+
+// collectBreaks updates state under the table lock before notifications go out.
+func (t *oplockTable) collectBreaks(key oplockFile, actor *Open, lockControl bool, requestedLease *leaseIdentity) []oplockBreak {
+	var broken []oplockBreak
+	leases := make(map[*readLease][]*oplockGrant)
 	own := t.grants[key][actor]
 	for open, g := range t.grants[key] {
 		if g.lease != nil {
@@ -199,30 +288,88 @@ func (t *oplockTable) breakGrants(actor *Open, lockControl bool, requestedLease 
 				(requestedLease != nil && g.lease.identity == *requestedLease) {
 				continue
 			}
-			if leases[g.lease] == nil || g.isVisible() {
-				leases[g.lease] = g
-			}
+			leases[g.lease] = append(leases[g.lease], g)
 			continue
 		}
 		if open == actor && !lockControl {
 			continue
 		}
 		delete(t.grants[key], open)
-		broken = append(broken, notification{grant: g})
+		broken = append(broken, oplockBreak{grants: []*oplockGrant{g}})
 	}
-	for lease, g := range leases {
+	for lease, grants := range leases {
 		lease.state = createcontext.SMB2_LEASE_NONE
 		lease.epoch++
-		broken = append(broken, notification{grant: g, epoch: lease.epoch})
+		broken = append(broken, oplockBreak{grants: grants, epoch: lease.epoch})
 	}
 	if len(t.grants[key]) == 0 {
 		delete(t.grants, key)
 	}
-	t.mutex.Unlock()
+	return broken
+}
 
+func sendOplockBreaks(broken []oplockBreak) {
 	for _, b := range broken {
 		// Sent apart, so a client not reading its socket cannot stall the actor.
-		go b.grant.notify(b.epoch)
+		go b.send()
+	}
+}
+
+func (b oplockBreak) send() {
+	if len(b.grants) == 1 {
+		b.grants[0].notify(b.epoch)
+		return
+	}
+	// Prefer opens whose CREATE response is already on the wire. Retry a
+	// failed send through another granted connection (MS-SMB2 3.3.4.7).
+	attempted := make(map[*Connection]struct{})
+	var pending []*oplockGrant
+	for _, grant := range b.grants {
+		if !grant.isVisible() {
+			pending = append(pending, grant)
+			continue
+		}
+		if _, seen := attempted[grant.conn]; seen {
+			continue
+		}
+		attempted[grant.conn] = struct{}{}
+		if grant.notify(b.epoch) {
+			return
+		}
+	}
+	waiting := pending[:0]
+	for _, grant := range pending {
+		if _, seen := attempted[grant.conn]; seen {
+			continue
+		}
+		attempted[grant.conn] = struct{}{}
+		waiting = append(waiting, grant)
+	}
+	if len(waiting) == 1 {
+		waiting[0].notify(b.epoch)
+		return
+	}
+
+	// Each connection sends its CREATE responses in order. Wait for the
+	// first eligible connection rather than parking on one pending response.
+	ready := make(chan *oplockGrant, len(waiting))
+	stop := make(chan struct{})
+	defer close(stop)
+	for _, grant := range waiting {
+		go func() {
+			select {
+			case <-grant.visible:
+				ready <- grant
+			case <-grant.conn.done:
+				ready <- nil
+			case <-stop:
+			}
+		}()
+	}
+	for range waiting {
+		if grant := <-ready; grant != nil && grant.notify(b.epoch) {
+			return
+		}
 	}
 }
 
@@ -239,11 +386,12 @@ func (g *oplockGrant) isVisible() bool {
 func (t *oplockTable) release(open *Open) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-	key := open.byteLocks
+	key := open.oplockFile()
 	if g := t.grants[key][open]; g != nil && g.lease != nil {
 		identity := g.lease.identity
 		if t.leaseOpens[identity] == 1 {
 			delete(t.leaseOpens, identity)
+			delete(t.directoryLeaseKeys, identity)
 		} else {
 			t.leaseOpens[identity]--
 		}
@@ -285,12 +433,17 @@ func (c *Connection) acknowledgeBreak(r *request, _ *response) nt_status.NT_STAT
 }
 
 // notify sends the server-initiated break: an oplock or lease falls to none.
-func (g *oplockGrant) notify(epoch uint16) {
+func (g *oplockGrant) notify(epoch uint16) bool {
+	select {
+	case <-g.conn.done:
+		return false
+	default:
+	}
 	// The holder needs the CREATE response before it can process this break.
 	select {
 	case <-g.visible:
 	case <-g.conn.done:
-		return
+		return false
 	}
 	var body command_interface.CommandInterface
 	if g.lease != nil {
@@ -325,4 +478,5 @@ func (g *oplockGrant) notify(epoch uint16) {
 	if err != nil {
 		logger.Debugf("SMB2 server: failed to send a break to %s: %v", g.conn.remote, err)
 	}
+	return err == nil
 }
