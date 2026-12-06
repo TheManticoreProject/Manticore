@@ -16,11 +16,15 @@ import (
 
 // srvsvcService answers the srvsvc interface ([MS-SRVS]).
 //
-// It serves basic share enumeration and lookup. Unimplemented methods fault
+// It serves basic server information, share enumeration and lookup. Unimplemented methods fault
 // with nca_s_op_rng_error.
 type srvsvcService struct {
 	// shares supplies the shares to report, called afresh for each request.
 	shares func() []ShareEntry
+
+	serverName   string
+	versionMajor uint32
+	versionMinor uint32
 }
 
 // netrShareEnumRequest is the [in] parameter set of NetrShareEnum.
@@ -61,6 +65,8 @@ func (s *srvsvcService) Call(opnum uint16, stub []byte) ([]byte, error) {
 		return s.netrShareEnum(stub)
 	case srvsvc.OpnumNetrShareGetInfo:
 		return s.netrShareGetInfo(stub)
+	case srvsvc.OpnumNetrServerGetInfo:
+		return s.netrServerGetInfo(stub)
 	default:
 		return nil, rpcserver.ErrUnknownOpnum
 	}
@@ -89,8 +95,8 @@ func (s *srvsvcService) netrShareGetInfo(stub []byte) ([]byte, error) {
 	}
 
 	response := netrShareGetInfoResponse{InfoStruct: mssrvs.SHARE_INFO{Tag: request.Level}}
-	name := decodeShareInfoName(request.NetName)
-	if name == "" {
+	name, valid := decodeSrvsvcWideString(request.NetName)
+	if !valid || name == "" {
 		response.Status = ndr.DWORD(win32.ERROR_INVALID_PARAMETER)
 		return ndr.Marshal(&response)
 	}
@@ -123,31 +129,31 @@ func (s *srvsvcService) netrShareGetInfo(stub []byte) ([]byte, error) {
 	return ndr.Marshal(&response)
 }
 
-// decodeShareInfoName returns an empty string for invalid or empty names.
-func decodeShareInfoName(units []uint16) string {
+// decodeSrvsvcWideString accepts well-formed UTF-16 ending in one terminator.
+func decodeSrvsvcWideString(units []uint16) (string, bool) {
 	end := len(units) - 1
-	if end < 1 || units[end] != 0 {
-		return ""
+	if end < 0 || units[end] != 0 {
+		return "", false
 	}
 	var name strings.Builder
 	for i := 0; i < end; i++ {
 		char := rune(units[i])
 		if char == 0 {
-			return ""
+			return "", false
 		}
 		if utf16.IsSurrogate(char) {
 			i++
 			if i == end {
-				return ""
+				return "", false
 			}
 			char = utf16.DecodeRune(char, rune(units[i]))
 			if char == unicode.ReplacementChar {
-				return ""
+				return "", false
 			}
 		}
 		name.WriteRune(char)
 	}
-	return name.String()
+	return name.String(), true
 }
 
 // netrShareEnum answers NetrShareEnum, opnum 15 ([MS-SRVS] 3.1.4.8).

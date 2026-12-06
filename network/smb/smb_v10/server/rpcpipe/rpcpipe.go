@@ -32,14 +32,14 @@ type ShareEntry struct {
 
 // Options configures a Handler.
 type Options struct {
-	// ServerName is the host name wkssvc reports. A client displays it.
+	// ServerName is the host name the built-in RPC services report.
 	ServerName string
 
 	// DomainName is the workgroup or domain wkssvc reports.
 	DomainName string
 
-	// VersionMajor and VersionMinor are the operating system version wkssvc
-	// reports. Both zero reports the default 6.3 (Windows Server 2012 R2), which
+	// VersionMajor and VersionMinor are the version reported by the built-in RPC
+	// services. Both zero selects the default 6.3 (Windows Server 2012 R2), which
 	// matches the SMB1 server's default NativeOS identity, because a client
 	// displays the number and one of zero reads as missing rather than as a
 	// version.
@@ -121,6 +121,10 @@ func (h *Handler) SupportsRemoteRPCAPIs() bool {
 // Returns:
 //   - The handler
 func New(options Options) *Handler {
+	return newHandler(options, options.ServerName)
+}
+
+func newHandler(options Options, srvsvcName string) *Handler {
 	shares := options.Shares
 	if shares == nil {
 		shares = func() []ShareEntry { return nil }
@@ -132,7 +136,12 @@ func New(options Options) *Handler {
 	}
 
 	served := map[string][]rpcserver.Service{
-		"srvsvc": {&srvsvcService{shares: shares}},
+		"srvsvc": {&srvsvcService{
+			shares:       shares,
+			serverName:   srvsvcName,
+			versionMajor: versionMajor,
+			versionMinor: versionMinor,
+		}},
 		"wkssvc": {&wkssvcService{
 			serverName:   options.ServerName,
 			domainName:   options.DomainName,
@@ -164,7 +173,8 @@ func New(options Options) *Handler {
 //
 // It fills Options.Shares from the server, leaving anything the caller already
 // set in place, so a share registered with AddShare appears in an enumeration
-// without being described twice.
+// without being described twice. NetrServerGetInfo uses the server's configured
+// name when Options.ServerName is empty.
 //
 // Parameters:
 //   - srv: the server whose shares an enumeration should report
@@ -173,10 +183,16 @@ func New(options Options) *Handler {
 // Returns:
 //   - The handler
 func ForServer(srv *server.Server, options Options) *Handler {
-	if srv != nil && options.Shares == nil {
-		options.Shares = func() []ShareEntry { return sharesOf(srv) }
+	serverName := options.ServerName
+	if srv != nil {
+		if options.Shares == nil {
+			options.Shares = func() []ShareEntry { return sharesOf(srv) }
+		}
+		if serverName == "" {
+			serverName = srv.Config().ServerName
+		}
 	}
-	return New(options)
+	return newHandler(options, serverName)
 }
 
 // sharesOf converts a server's registered shares into enumeration entries.
