@@ -47,6 +47,7 @@ type Open struct {
 	shareAccess   uint32 // FILE_SHARE_* the open allows others
 	deleteOnClose bool
 	search        *search
+	quotaScanned  bool
 	notifies      []*pendingNotify
 
 	// pipe is set on a named-pipe open on IPC$, which has no file.

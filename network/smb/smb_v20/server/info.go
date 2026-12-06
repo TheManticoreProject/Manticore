@@ -107,10 +107,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	case commands.SMB2_0_INFO_SECURITY:
 		return c.queryDiskSecurity(open, req, resp)
 	case commands.SMB2_0_INFO_QUOTA:
-		if !validQuotaQuery(req.Input) {
-			return nt_status.NT_STATUS_INVALID_PARAMETER
-		}
-		return nt_status.NT_STATUS_NOT_SUPPORTED
+		return c.queryVolumeQuota(r, open, req, resp)
 	default:
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}

@@ -257,6 +257,18 @@ type VolumeMetadataProvider interface {
 	QueryVolumeMetadata(file File, class infoclass.FsInformationClass) ([]byte, nt_status.NT_STATUS)
 }
 
+// VolumeQuotaProvider queries the volume hosting a held open. The optional SID
+// list is a validated FILE_GET_QUOTA_INFORMATION chain. StartSid is a packed SID
+// and is supplied only without a list. A SID-list lookup must not move the
+// enumeration cursor held by the file. An initial enumeration requests restart.
+// Write complete FILE_QUOTA_INFORMATION records within output and return their
+// byte count, or the backing store's status. Return NOT_SUPPORTED for a volume
+// without quotas. If a record will not fit, return BUFFER_TOO_SMALL without
+// advancing the cursor. The output buffer can be empty.
+type VolumeQuotaProvider interface {
+	QueryVolumeQuota(file File, sidList, startSID []byte, returnSingle, restartScan bool, output []byte) (int, nt_status.NT_STATUS)
+}
+
 // FileSystem is the storage behind a disk share.
 //
 // Every path reaching a FileSystem has already been resolved by the server:

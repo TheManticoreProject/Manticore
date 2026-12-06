@@ -163,13 +163,14 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	if !c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
 		maxRead, maxWrite = min(maxRead, 1<<16), min(maxWrite, 1<<16)
 	}
+	c.maxTransactSize = max(maxRead, maxWrite)
 
 	resp := commands.NewNegotiateResponse()
 	resp.SecurityMode = c.securityMode
 	resp.DialectRevision = revision
 	resp.ServerGuid = config.ServerGUID
 	resp.Capabilities = c.capabilities
-	resp.MaxTransactSize = max(maxRead, maxWrite)
+	resp.MaxTransactSize = c.maxTransactSize
 	resp.MaxReadSize = maxRead
 	resp.MaxWriteSize = maxWrite
 	resp.SystemTime = filetime(time.Now())
