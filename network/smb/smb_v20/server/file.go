@@ -670,6 +670,8 @@ func (c *Connection) ioctl(r *request, resp *response) nt_status.NT_STATUS {
 	case filesystem.FSCTL_VALIDATE_NEGOTIATE_INFO:
 	case filesystem.FSCTL_PIPE_TRANSCEIVE:
 		return c.transceivePipe(r, req, resp)
+	case filesystem.FSCTL_QUERY_NETWORK_INTERFACE_INFO:
+		return c.queryNetworkInterfaces(r, req, resp)
 	case filesystem.FSCTL_DFS_GET_REFERRALS, filesystem.FSCTL_DFS_GET_REFERRALS_EX:
 		config := c.server.config
 		return dfs.EmptyNamespaceStatus(req.Input, req.CtlCode == filesystem.FSCTL_DFS_GET_REFERRALS_EX,

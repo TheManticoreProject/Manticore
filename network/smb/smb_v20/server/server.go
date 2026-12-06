@@ -66,6 +66,10 @@ type Config struct {
 	// MemoryFileSystem shares, whose mutations can break leases synchronously.
 	EnableDirectoryLeasing bool
 
+	// NetworkInterfaces describes the local listener addresses returned by
+	// the signed SMB 3.x network interface query. An empty list disables it.
+	NetworkInterfaces []NetworkInterface
+
 	// MaxReadSize and MaxWriteSize bound a single READ or WRITE. Zero selects
 	// DefaultMaxIOSize.
 	MaxReadSize  uint32
@@ -170,11 +174,12 @@ type registeredShare struct {
 
 // Server is an SMB 2/3 server.
 type Server struct {
-	config     Config
-	oplocks    *oplockTable
-	shareModes *shareModes
-	byteLocks  *byteRangeLocks
-	openFiles  *openRegistry
+	config               Config
+	oplocks              *oplockTable
+	shareModes           *shareModes
+	byteLocks            *byteRangeLocks
+	openFiles            *openRegistry
+	networkInterfaceInfo []byte
 	// Disk shares can expose the same backing paths. Serialize renames with
 	// delete-on-close across the server, including during the backend Close.
 	renameDeleteMutex sync.Mutex
@@ -264,14 +269,19 @@ func NewServer(config Config) (*Server, error) {
 		copy(config.ServerGUID[:], g.ToBytes())
 	}
 
+	interfaceInfo, err := encodeNetworkInterfaces(config.NetworkInterfaces)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
-		config:     config,
-		oplocks:    newOplockTable(),
-		shareModes: newShareModes(),
-		byteLocks:  newByteRangeLocks(),
-		openFiles:  newOpenRegistry(),
-		shares:     make(map[string]*registeredShare),
-		conns:      make(map[*Connection]struct{}),
+		config:               config,
+		networkInterfaceInfo: interfaceInfo,
+		oplocks:              newOplockTable(),
+		shareModes:           newShareModes(),
+		byteLocks:            newByteRangeLocks(),
+		openFiles:            newOpenRegistry(),
+		shares:               make(map[string]*registeredShare),
+		conns:                make(map[*Connection]struct{}),
 	}
 	if config.MaxConnections > 0 {
 		s.slots = make(chan struct{}, config.MaxConnections)
