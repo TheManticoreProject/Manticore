@@ -146,7 +146,8 @@ type SecContext struct {
 	acceptorSubkey bool
 	// acceptorSeq is the sequence number the acceptor placed in its AP-REP. The
 	// DCE-style third-leg AP-REP must echo it (krb5_rd_rep_dce checks it).
-	acceptorSeq int
+	acceptorSeq      int
+	awaitingDCEReply bool
 	// isAcceptor records that this context is the acceptor (service) side rather
 	// than the initiator. It flips the per-message direction: the acceptor signs /
 	// seals with the acceptor key usages and sets the SentByAcceptor flag, and
