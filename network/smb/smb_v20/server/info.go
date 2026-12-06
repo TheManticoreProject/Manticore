@@ -440,6 +440,8 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 			return nt_status.NT_STATUS_OBJECT_NAME_INVALID
 		}
 		c.server.oplocks.breakOthers(open)
+		open.tree.Share.pathMutex.Lock()
+		defer open.tree.Share.pathMutex.Unlock()
 		source := open.currentPath()
 		// Replacing a file another open still holds is refused ([MS-FSA]
 		// 2.1.5.15.11; [MS-FSCC] 2.4.42: "the target file was open and

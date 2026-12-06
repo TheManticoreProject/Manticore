@@ -47,7 +47,8 @@ func (r *openRegistry) holdsAt(share *Share, path string) bool {
 // renameOpens moves every open of a renamed file to its new name: the file
 // itself and, for a directory, everything beneath it. The share-mode and oplock
 // entries move in the same step, under their tables' mutexes, so the key each
-// table files an open under always matches the path the open reports.
+// table files an open under always matches the path the open reports. The
+// caller holds the share's path mutex across the rename.
 func (s *Server) renameOpens(share *Share, from, to string) {
 	s.oplocks.mutex.Lock()
 	defer s.oplocks.mutex.Unlock()
@@ -86,6 +87,7 @@ func (s *Server) renameOpens(share *Share, from, to string) {
 			}
 			s.oplocks.grants[newKey][open] = g
 		}
+		s.byteLocks.renameOpen(open, moved)
 		open.renamed.Store(&moved)
 	}
 }
