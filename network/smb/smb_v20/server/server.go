@@ -73,8 +73,8 @@ type Config struct {
 	MaxOpensPerConnection    int
 	MaxNotifiesPerConnection int
 
-	// MaxLocksPerConnection bounds the byte-range locks that a connection's
-	// opens may hold. Zero uses the same default as the SMB1 server.
+	// MaxLocksPerConnection bounds the held and waiting byte-range locks on a
+	// connection. Zero uses the same default as the SMB1 server.
 	MaxLocksPerConnection int
 
 	// MaxConnections bounds the connections served at once; one arriving at the

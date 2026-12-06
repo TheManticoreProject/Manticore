@@ -57,8 +57,10 @@ type Connection struct {
 	locksHeld  int // owned by the connection's serving goroutine
 	nextTreeID uint32
 	// notifies are the CHANGE_NOTIFY requests still pending, by AsyncId.
-	notifies    map[uint64]*pendingNotify
-	nextAsyncID uint64
+	notifies     map[uint64]*pendingNotify
+	pendingLocks map[uint64]*pendingByteRangeLock
+	nextAsyncID  uint64
+	done         chan struct{}
 	// terminate is set by a handler whose request ends the connection.
 	terminate bool
 
@@ -75,6 +77,8 @@ func newConnection(s *Server, t transport.Transport, remote net.Addr) *Connectio
 		sessions:         make(map[uint64]*Session),
 		opens:            make(map[uint64]*Open),
 		notifies:         make(map[uint64]*pendingNotify),
+		pendingLocks:     make(map[uint64]*pendingByteRangeLock),
+		done:             make(chan struct{}),
 	}
 }
 
@@ -113,6 +117,7 @@ func (c *Connection) serve() {
 		if r := recover(); r != nil {
 			logger.Errorf("SMB2 server: panic while serving %s: %v", c.remote, r)
 		}
+		close(c.done)
 		c.release()
 		c.transport.Close()
 	}()
@@ -234,6 +239,14 @@ func (c *Connection) handleFrame(frame []byte) error {
 	if len(responses) == 0 {
 		return nil
 	}
+	last := responses[len(responses)-1]
+	if last.header.Command == codes.SMB2_LOCK && last.asyncID != 0 && len(responses) > 1 {
+		if err := c.sendResponses(responses[:len(responses)-1], encryptedBy); err != nil {
+			return err
+		}
+		last.header.Flags &^= flags.SMB2_FLAGS_RELATED_OPERATIONS
+		responses = responses[len(responses)-1:]
+	}
 	return c.sendResponses(responses, encryptedBy)
 }
 
@@ -352,6 +365,9 @@ func (c *Connection) process(r, previous *request, previousStatus nt_status.NT_S
 		resp.session = r.session
 	}
 	resp.sign = resp.sign || h.Flags.IsSigned() || (r.session != nil && r.session.signingRequired)
+	if h.Command == codes.SMB2_LOCK && status == nt_status.NT_STATUS_PENDING {
+		resp.sign = false
+	}
 
 	_, hasErrorBody := resp.command.(*commands.ErrorResponse)
 	if resp.command == nil || (!status.IsSuccess() && !carriesBody(h.Command, status) && !hasErrorBody) {

@@ -10,7 +10,7 @@
 // Served: the SMB1 to SMB2 negotiate upgrade, every dialect from 2.0.2 to 3.1.1
 // with the 3.1.1 negotiate contexts and pre-authentication integrity, NTLM and
 // Kerberos session setup over SPNEGO with guest and anonymous policies, tree
-// connect, CREATE, CLOSE, READ, WRITE, FLUSH, immediate byte-range LOCK, QUERY_INFO, SET_INFO,
+// connect, CREATE, CLOSE, READ, WRITE, FLUSH, byte-range LOCK, QUERY_INFO, SET_INFO,
 // QUERY_DIRECTORY, CHANGE_NOTIFY (through a FileSystem that implements the SMB1
 // package's Watcher), CANCEL, ECHO, compounded requests, credits, signing (HMAC-SHA256,
 // AES-CMAC, AES-GMAC), TRANSFORM_HEADER encryption (AES-CCM and AES-GCM) and the
@@ -29,7 +29,7 @@
 // NTLM responses — and ServeConn serves an already established transport, for a
 // proxy that owns the socket.
 //
-// Contended LOCK requests return immediately. Pipe handles accept READ, WRITE,
+// Contended single-range LOCK requests can wait asynchronously. Pipe handles accept READ, WRITE,
 // IOCTL and CLOSE. Multichannel session binding returns STATUS_REQUEST_NOT_ACCEPTED.
 // Durable-handle create contexts result in ordinary handles.
 //
