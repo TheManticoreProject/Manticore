@@ -640,6 +640,13 @@ func smb1DialectStrings(frame []byte) (map[string]bool, error) {
 	return offered, nil
 }
 
+// hasPayloadCredits verifies the charge for a variable-length request or its
+// maximum response on a multi-credit connection (MS-SMB2 3.3.5.2.5).
+func (c *Connection) hasPayloadCredits(charge uint16, size uint64) bool {
+	return !c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) ||
+		size <= uint64(max(charge, 1))<<16
+}
+
 // creditWindow is the connection's command sequence window (MS-SMB2 3.3.1.1):
 // the MessageIds granted to the client, each of which it may use once, in any
 // order.
