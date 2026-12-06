@@ -173,3 +173,47 @@ func TestKerberosClientOperationControls(t *testing.T) {
 		t.Fatalf("client transport error = %v, want context.Canceled", err)
 	}
 }
+
+func TestKDCSendEndpointsFailsOverAfterSilentTCPPeer(t *testing.T) {
+	first, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	received, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		c, err := first.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		if _, err := readTCPFramed(c); err != nil {
+			return
+		}
+		close(received)
+		// Hold the connection until the client abandons the attempt.
+		var buf [1]byte
+		_, _ = c.Read(buf[:])
+	}()
+	defer func() {
+		first.Close()
+		<-done
+	}()
+	want := mustMarshalKRBError(t, messages.ErrPreauthRequired)
+	port, cleanup := startTCPKDC(t, want)
+	defer cleanup()
+	endpoints := []kdcEndpoint{
+		{host: "127.0.0.1", port: first.Addr().(*net.TCPAddr).Port},
+		{host: "127.0.0.1", port: port},
+	}
+	reply, err := kdcSendEndpointsContext(context.Background(), nil, endpoints, []byte{1}, 400*time.Millisecond)
+	select {
+	case <-received:
+	default:
+		t.Fatal("first KDC did not receive the request")
+	}
+	if err != nil || !bytes.Equal(reply, want) {
+		t.Fatalf("reply = %x, error = %v; want the second KDC's reply", reply, err)
+	}
+}
