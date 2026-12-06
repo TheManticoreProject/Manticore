@@ -162,6 +162,9 @@ type Server struct {
 	shareModes *shareModes
 	byteLocks  *byteRangeLocks
 	openFiles  *openRegistry
+	// Disk shares can expose the same backing paths. Serialize renames with
+	// delete-on-close across the server, including during the backend Close.
+	renameDeleteMutex sync.Mutex
 
 	mutex     sync.RWMutex
 	handlers  []Handler
