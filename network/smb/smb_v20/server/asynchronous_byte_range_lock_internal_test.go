@@ -163,7 +163,7 @@ func TestAsynchronousLockTransportShutdownReleasesGrantedWaiter(t *testing.T) {
 	share := &Share{Name: "files", FS: memory}
 	open := &Open{id: 1, session: session, tree: &Tree{Share: share}, path: "sample.txt", file: file}
 	c.opens[open.id] = open
-	s.openFiles.add(open)
+	s.openFiles.add(open, open.path)
 	s.byteLocks.addOpen(open, smb1.FileAttr{})
 	req := &request{header: header.NewHeader(), session: session}
 	req.header.Command = codes.SMB2_LOCK

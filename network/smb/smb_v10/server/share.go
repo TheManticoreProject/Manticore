@@ -257,6 +257,12 @@ type DirectoryEntryProvider interface {
 	Lstat(path string) (os.FileInfo, error)
 }
 
+// DirectoryEntryPathProvider resolves alternate names of a parent directory
+// while leaving the terminal entry name intact.
+type DirectoryEntryPathProvider interface {
+	DirectoryEntryPath(path string) (string, error)
+}
+
 // DirectoryEmptyProvider checks for physical children, including names omitted
 // from a client's directory listing.
 type DirectoryEmptyProvider interface {
