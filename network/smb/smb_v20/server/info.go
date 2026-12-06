@@ -53,7 +53,7 @@ func (c *Connection) infoOpen(r *request, id types.SMB2_FILEID, infoType uint8) 
 	return open, nt_status.NT_STATUS_SUCCESS
 }
 
-// queryInfo answers QUERY_INFO for the file and file-system classes.
+// queryInfo answers QUERY_INFO on disk opens.
 func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	req := r.command.(*commands.QueryInfoRequest)
 	open, status := c.infoOpen(r, req.FileId, req.InfoType)
@@ -106,6 +106,11 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 		encoded, status = encodeVolumeInfo(req.FileInfoClass, volume)
 	case commands.SMB2_0_INFO_SECURITY:
 		return c.queryDiskSecurity(open, req, resp)
+	case commands.SMB2_0_INFO_QUOTA:
+		if !validQuotaQuery(req.Input) {
+			return nt_status.NT_STATUS_INVALID_PARAMETER
+		}
+		return nt_status.NT_STATUS_NOT_SUPPORTED
 	default:
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}

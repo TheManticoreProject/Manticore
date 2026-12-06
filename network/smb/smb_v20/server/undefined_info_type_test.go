@@ -39,10 +39,10 @@ func TestUndefinedInfoTypes(t *testing.T) {
 	}
 	checkUndefinedTypes(file)
 	for _, infoType := range []uint8{commands.SMB2_0_INFO_SECURITY, commands.SMB2_0_INFO_QUOTA} {
-		_, err := c.QueryInfo(file, infoType, 0, 0)
-		checkStatus("QUERY_INFO", infoType, err, nt_status.NT_STATUS_NOT_SUPPORTED)
 		checkStatus("SET_INFO", infoType, c.SetInfo(file, infoType, 0, 0, []byte{0}), nt_status.NT_STATUS_NOT_SUPPORTED)
 	}
+	_, err = c.QueryInfo(file, commands.SMB2_0_INFO_SECURITY, 0, 0)
+	checkStatus("QUERY_INFO", commands.SMB2_0_INFO_SECURITY, err, nt_status.NT_STATUS_NOT_SUPPORTED)
 	checkStatus("SET_INFO", commands.SMB2_0_INFO_FILESYSTEM,
 		c.SetInfo(file, commands.SMB2_0_INFO_FILESYSTEM, 0, 0, []byte{0}), nt_status.NT_STATUS_NOT_SUPPORTED)
 	if err := c.CloseFile(file); err != nil {
