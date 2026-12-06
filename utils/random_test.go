@@ -2,6 +2,7 @@ package utils_test
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"testing"
 
@@ -185,4 +186,21 @@ func TestRandomBool(t *testing.T) {
 			t.Errorf("RandomBool did not return false after %d iterations", iterations)
 		}
 	})
+}
+
+func TestRandomIntWideRanges(t *testing.T) {
+	for _, bounds := range [][2]int{{math.MinInt, math.MaxInt}, {math.MinInt, 0}, {0, math.MaxInt}} {
+		min, max := bounds[0], bounds[1]
+		allMin := true
+		for range 4 {
+			got := utils.RandomInt(min, max)
+			if got < min || got > max {
+				t.Fatalf("RandomInt(%d, %d) = %d, outside the range", min, max, got)
+			}
+			allMin = allMin && got == min
+		}
+		if allMin {
+			t.Errorf("RandomInt(%d, %d) always returned the lower bound", min, max)
+		}
+	}
 }

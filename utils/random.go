@@ -4,6 +4,7 @@ import (
 	crand "crypto/rand"
 	"math/big"
 	mrand "math/rand"
+	randv2 "math/rand/v2"
 )
 
 // RandomString generates a random string of the specified length.
@@ -45,20 +46,20 @@ func RandomInt(min, max int) int {
 	if min > max {
 		min, max = max, min // Swap if min is greater than max
 	}
-	// Use int64 to avoid overflow when computing range size
-	a := int64(min)
-	b := int64(max)
-	rangeSize := b - a + 1
-	if rangeSize <= 0 {
-		// Overflow or invalid range; return min as a safe fallback
-		return min
-	}
-	r, err := crand.Int(crand.Reader, big.NewInt(rangeSize))
+	// The inclusive range can be as wide as 2^64 on a 64-bit platform.
+	lower := big.NewInt(int64(min))
+	width := new(big.Int).Sub(big.NewInt(int64(max)), lower)
+	width.Add(width, big.NewInt(1))
+
+	offset, err := crand.Int(crand.Reader, width)
 	if err != nil {
-		// Fallback to math/rand if crypto/rand fails
-		return int(a + (mrand.Int63n(rangeSize)))
+		if width.IsUint64() {
+			offset = new(big.Int).SetUint64(randv2.Uint64N(width.Uint64()))
+		} else {
+			offset = new(big.Int).SetUint64(randv2.Uint64())
+		}
 	}
-	return int(a + r.Int64())
+	return int(offset.Add(offset, lower).Int64())
 }
 
 // RandomBytes generates a random byte slice of the specified length.
