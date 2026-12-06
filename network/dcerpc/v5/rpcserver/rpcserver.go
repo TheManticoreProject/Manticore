@@ -317,7 +317,8 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	}
 
 	bind := &pdu.Bind{}
-	if _, err := bind.Unmarshal(body); err != nil {
+	contextEnd, err := bind.Unmarshal(body)
+	if err != nil {
 		logger.Debugf("rpcserver: a bind PDU would not decode: %v", err)
 		// [C706] defines no alter_context_nak PDU, so a malformed
 		// alter_context is a protocol error on a live association.
@@ -326,19 +327,32 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		}
 		return a.bindNak(header.CallID, bindNakProtocolVersionNotSupported)
 	}
+	if len(bind.ContextList) == 0 {
+		if altering {
+			return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
+		}
+		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
+	}
 
-	// An authenticated bind starts an NTLM exchange when the endpoint accepts
-	// one; otherwise it is refused rather than half-answered, since a bind that
-	// succeeded without a security context would leave every later request
-	// unverifiable. An alter_context does not renegotiate security.
+	// A bind starts a security exchange. An authenticated alter_context can
+	// only continue the matching, pending SPNEGO exchange.
 	var auth *authState
 	var challengeToken []byte
 	if header.AuthLength > 0 {
 		trailer, token, err := pdu.ExtractAuthVerifier(request)
-		if err == nil && trailer != nil && !altering {
-			auth, challengeToken, err = a.dispatcher.startAuth(trailer, token)
-		} else if err == nil {
-			err = fmt.Errorf("no security context can be negotiated here")
+		if err == nil {
+			switch {
+			case trailer == nil:
+				err = fmt.Errorf("no security context can be negotiated here")
+			case trailer.AuthType == pdu.AuthTypeGSSNegotiate &&
+				(int(header.FragLength) > len(request) ||
+					contextEnd != int(header.FragLength)-len(token)-pdu.SecTrailerSize-int(trailer.AuthPadLength)):
+				err = fmt.Errorf("SPNEGO verifier does not follow the presentation contexts")
+			case altering:
+				auth, challengeToken, err = a.continueSPNEGONTLM(trailer, token)
+			default:
+				auth, challengeToken, err = a.dispatcher.startAuth(trailer, token)
+			}
 		}
 		if err != nil {
 			logger.Debugf("rpcserver: refusing an authenticated bind (%d bytes of verifier): %v", header.AuthLength, err)
@@ -356,13 +370,6 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	if protected && auth == nil && !altering {
 		logger.Debugf("rpcserver: refusing an unauthenticated bind on an authenticated association")
 		return a.bindNak(header.CallID, bindNakAuthenticationTypeNotRecognized)
-	}
-
-	if len(bind.ContextList) == 0 {
-		if altering {
-			return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
-		}
-		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
 	}
 
 	// Each context the client offered gets a result, in order: [C706] 12.6.4.4

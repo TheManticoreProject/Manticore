@@ -1,6 +1,7 @@
 package rpcserver
 
 import (
+	"encoding/asn1"
 	"encoding/binary"
 	"fmt"
 
@@ -28,6 +29,10 @@ type NTLMAuth struct {
 	// targetinfo.BuildServerTargetInfo). Clients such as impacket require
 	// MsvAvDnsComputerName in it.
 	TargetInfo []byte
+
+	// AllowSPNEGONTLM also accepts NTLM through the RPC Negotiate provider
+	// with CredentialLookup. Its challenge and verification are local.
+	AllowSPNEGONTLM bool
 }
 
 // EnableNTLM makes the endpoint accept NTLM-authenticated binds at the
@@ -57,11 +62,13 @@ type authState struct {
 	authLevel uint8
 	contextID uint32
 	acceptor  *spnego.AcceptContext
-	// sec protects requests and responses once the AUTH3 has been verified; it
-	// is nil until then, and stays nil when the AUTH3 fails.
+	// sec protects requests and responses after credential verification.
 	sec *security.Context
-	// established records a verified AUTH3.
+	// established records a verified security exchange.
 	established bool
+	// offeredMechanisms retains the original SPNEGO offer until the selected
+	// mechanism supplies its first token when NTLM was not offered optimistically.
+	offeredMechanisms []asn1.ObjectIdentifier
 }
 
 // protectsMessages reports whether the level signs (and possibly seals) every
@@ -76,7 +83,7 @@ func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte) (*authStat
 	if d.ntlm == nil {
 		return nil, nil, fmt.Errorf("this endpoint accepts no authenticated bind")
 	}
-	if trailer.AuthType != pdu.AuthTypeNTLMSSP {
+	if trailer.AuthType != pdu.AuthTypeNTLMSSP && trailer.AuthType != pdu.AuthTypeGSSNegotiate {
 		return nil, nil, fmt.Errorf("auth_type %d is not supported", trailer.AuthType)
 	}
 	// The call level (3) is refused rather than given connect-level treatment:
@@ -87,6 +94,19 @@ func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte) (*authStat
 	}
 	acceptor := spnego.NewAcceptContext(d.ntlm.TargetName, d.ntlm.TargetType, d.ntlm.TargetInfo)
 	acceptor.CredentialLookup = d.ntlm.CredentialLookup
+	state := &authState{
+		authType:  trailer.AuthType,
+		authLevel: trailer.AuthLevel,
+		contextID: trailer.AuthContextID,
+		acceptor:  acceptor,
+	}
+	if trailer.AuthType == pdu.AuthTypeGSSNegotiate {
+		if !d.ntlm.AllowSPNEGONTLM || d.ntlm.CredentialLookup == nil {
+			return nil, nil, fmt.Errorf("this endpoint does not accept NTLM through SPNEGO")
+		}
+		challengeToken, err := state.startSPNEGONTLM(token)
+		return state, challengeToken, err
+	}
 	// A relay installs its ChallengeProvider (and its own CredentialLookup) here, so
 	// the CHALLENGE returned below is sourced from the upstream target rather than
 	// generated locally.
@@ -95,12 +115,6 @@ func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte) (*authStat
 	}
 	if _, err := acceptor.AcceptNegotiateToken(token); err != nil {
 		return nil, nil, err
-	}
-	state := &authState{
-		authType:  trailer.AuthType,
-		authLevel: trailer.AuthLevel,
-		contextID: trailer.AuthContextID,
-		acceptor:  acceptor,
 	}
 	// auth_type 10 carries bare NTLMSSP messages, so the CHALLENGE goes back
 	// without the SPNEGO wrapping AcceptNegotiateToken returns.
@@ -120,7 +134,7 @@ func (a *Association) handleAuth3(request []byte) ([]byte, error) {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	state := a.auth
-	if state == nil || state.established {
+	if state == nil || state.established || state.authType != pdu.AuthTypeNTLMSSP {
 		logger.Debugf("rpcserver: an AUTH3 with no authenticated bind pending")
 		return nil, nil
 	}

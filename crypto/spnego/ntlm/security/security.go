@@ -117,6 +117,17 @@ func NewContextAfterMechListMIC(exportedSessionKey []byte, negFlg flags.Negotiat
 	return c, nil
 }
 
+// NewAcceptorContextAfterMechListMIC initializes the corresponding acceptor
+// direction after verified SPNEGO MICs consume sequence zero in each direction.
+func NewAcceptorContextAfterMechListMIC(exportedSessionKey []byte, negFlg flags.NegotiateFlags) (*Context, error) {
+	c, err := NewAcceptorContext(exportedSessionKey, negFlg)
+	if err != nil {
+		return nil, err
+	}
+	c.outSeq, c.inSeq = 1, 1
+	return c, nil
+}
+
 // Sign returns the NTLMSSP_MESSAGE_SIGNATURE over message for an outbound
 // PKT_INTEGRITY PDU. The message is left in cleartext; only the signature is produced.
 // It advances the outbound sequence number.
