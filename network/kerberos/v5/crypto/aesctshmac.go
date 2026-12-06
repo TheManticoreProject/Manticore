@@ -9,6 +9,7 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/aes/cts"
 	"github.com/TheManticoreProject/Manticore/crypto/nfold"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/iana"
 )
 
 // aesDefaultIterCount is the default PBKDF2 iteration count for AES string-to-key
@@ -88,6 +89,23 @@ func aesKeyLen(etype int) int {
 //  6. mac = HMAC-SHA1(Ki, plaintext_with_conf)[:12]
 //  7. output = ciphertext || mac
 func aesEncrypt(key []byte, etype, usage int, plaintext []byte) ([]byte, error) {
+	return encryptAESWithSignOnly(etype, key, usage, plaintext, 0, nil, nil)
+}
+
+// EncryptAESWithSignOnly encrypts data and its trailing metadata using the
+// AES-SHA1 profile. The checksum also covers prefix and suffix around data
+// without encrypting those two buffers (MS-KILE 3.4.5.4.1).
+func EncryptAESWithSignOnly(etype int, key []byte, usage int, plaintext []byte, dataLen int, prefix, suffix []byte) ([]byte, error) {
+	if etype != iana.ETypeAES128CTSHMACSHA196 && etype != iana.ETypeAES256CTSHMACSHA196 {
+		return nil, ErrUnsupportedEType
+	}
+	if dataLen < 0 || dataLen > len(plaintext) {
+		return nil, ErrCiphertextTooShort
+	}
+	return encryptAESWithSignOnly(etype, key, usage, plaintext, dataLen, prefix, suffix)
+}
+
+func encryptAESWithSignOnly(etype int, key []byte, usage int, plaintext []byte, dataLen int, prefix, suffix []byte) ([]byte, error) {
 	key_len := aesKeyLen(etype)
 
 	// Derive encryption and integrity keys
@@ -113,8 +131,8 @@ func aesEncrypt(key []byte, etype, usage int, plaintext []byte) ([]byte, error) 
 	}
 
 	// HMAC-SHA1 integrity check, truncated to 12 bytes
-	mac_full := hmacSHA1(ki, ptc)
-	mac := mac_full[:12]
+	dataEnd := aes.BlockSize + dataLen
+	mac := hmacSHA1(ki, ptc[:aes.BlockSize], prefix, ptc[aes.BlockSize:dataEnd], suffix, ptc[dataEnd:])[:12]
 
 	// output = ciphertext || mac
 	result := make([]byte, len(ciphertext)+12)
@@ -127,7 +145,20 @@ func aesEncrypt(key []byte, etype, usage int, plaintext []byte) ([]byte, error) 
 //
 // Input format: AES-CTS-encrypted(confounder || plaintext) || mac (12 bytes)
 func aesDecrypt(key []byte, etype, usage int, ciphertext []byte) ([]byte, error) {
-	if len(ciphertext) < 28 { // 16 confounder + 12 mac minimum
+	return decryptAESWithSignOnly(etype, key, usage, ciphertext, 0, nil, nil)
+}
+
+// DecryptAESWithSignOnly verifies and decrypts an AES-SHA1 ciphertext using
+// the same cleartext buffer order as EncryptAESWithSignOnly.
+func DecryptAESWithSignOnly(etype int, key []byte, usage int, ciphertext []byte, dataLen int, prefix, suffix []byte) ([]byte, error) {
+	if etype != iana.ETypeAES128CTSHMACSHA196 && etype != iana.ETypeAES256CTSHMACSHA196 {
+		return nil, ErrUnsupportedEType
+	}
+	return decryptAESWithSignOnly(etype, key, usage, ciphertext, dataLen, prefix, suffix)
+}
+
+func decryptAESWithSignOnly(etype int, key []byte, usage int, ciphertext []byte, dataLen int, prefix, suffix []byte) ([]byte, error) {
+	if dataLen < 0 || dataLen > len(ciphertext)-28 { // 16 confounder + 12 mac minimum
 		return nil, ErrCiphertextTooShort
 	}
 
@@ -149,7 +180,8 @@ func aesDecrypt(key []byte, etype, usage int, ciphertext []byte) ([]byte, error)
 	}
 
 	// Verify integrity
-	expected_mac := hmacSHA1(ki, ptc)[:12]
+	dataEnd := aes.BlockSize + dataLen
+	expected_mac := hmacSHA1(ki, ptc[:aes.BlockSize], prefix, ptc[aes.BlockSize:dataEnd], suffix, ptc[dataEnd:])[:12]
 	if !hmac.Equal(mac, expected_mac) {
 		return nil, ErrIntegrityCheckFailed
 	}
@@ -159,8 +191,10 @@ func aesDecrypt(key []byte, etype, usage int, ciphertext []byte) ([]byte, error)
 }
 
 // hmacSHA1 computes HMAC-SHA1 of data using key.
-func hmacSHA1(key, data []byte) []byte {
+func hmacSHA1(key []byte, buffers ...[]byte) []byte {
 	mac := hmac.New(sha1.New, key)
-	mac.Write(data)
+	for _, buffer := range buffers {
+		mac.Write(buffer)
+	}
 	return mac.Sum(nil)
 }

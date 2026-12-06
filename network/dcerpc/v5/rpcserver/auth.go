@@ -123,7 +123,7 @@ func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte, packetFlag
 			return nil, nil, err
 		}
 		if len(init.MechTypes) != 0 && (init.MechTypes[0].Equal(spnego.KerberosOID) || init.MechTypes[0].Equal(spnego.MSKerberosOID)) {
-			return d.startSPNEGOKerberosIntegrity(trailer, init, packetFlags)
+			return d.startSPNEGOKerberos(trailer, init, packetFlags)
 		}
 	}
 	if d.ntlm == nil {
@@ -227,7 +227,8 @@ func (s *authState) unprotectRequest(fragment []byte, header *pdu.Header, object
 	if trailer.AuthType != s.authType || trailer.AuthLevel != s.authLevel || trailer.AuthContextID != s.contextID {
 		return nil, fmt.Errorf("the request's sec_trailer does not match the bound security context")
 	}
-	if want := s.authValueLength(); len(authValue) != want {
+	kerberosPrivacy := s.kerberos != nil && s.authLevel == pdu.AuthLevelPktPrivacy
+	if want := s.authValueLength(); !kerberosPrivacy && len(authValue) != want {
 		return nil, fmt.Errorf("auth_length %d, want %d", len(authValue), want)
 	}
 
@@ -246,6 +247,13 @@ func (s *authState) unprotectRequest(fragment []byte, header *pdu.Header, object
 		return nil, fmt.Errorf("auth_pad_length %d exceeds the stub", trailer.AuthPadLength)
 	}
 	if s.kerberos != nil {
+		if kerberosPrivacy {
+			plain, err := s.kerberos.UnsealWithSignOnly(fragment[:stubStart], fragment[stubStart:stubEnd], fragment[stubEnd:fragLength-authLength], authValue)
+			if err != nil {
+				return nil, err
+			}
+			return plain[:stubLength], nil
+		}
 		if err := s.kerberos.VerifyMIC(fragment[:fragLength-authLength], authValue); err != nil {
 			return nil, err
 		}
@@ -315,6 +323,16 @@ func (s *authState) protectResponse(header pdu.Header, allocHint uint32, context
 	signed = append(signed, trailer.Marshal()...)
 
 	if s.kerberos != nil {
+		if s.authLevel == pdu.AuthLevelPktPrivacy {
+			stubStart := len(encodedHeader) + len(body)
+			stubEnd := stubStart + len(padded)
+			sealed, verifier, err := s.kerberos.SealWithSignOnly(signed[:stubStart], padded, signed[stubEnd:])
+			if err != nil {
+				return nil, err
+			}
+			copy(signed[stubStart:stubEnd], sealed)
+			return append(signed, verifier...), nil
+		}
 		mic, err := s.kerberos.MakeMIC(signed)
 		if err != nil {
 			return nil, err
@@ -340,6 +358,9 @@ func (s *authState) protectResponse(header pdu.Header, allocHint uint32, context
 
 func (s *authState) authValueLength() int {
 	if s.kerberos != nil {
+		if s.authLevel == pdu.AuthLevelPktPrivacy {
+			return s.kerberos.SignOnlyWrapTokenLen()
+		}
 		return s.kerberos.MICTokenLen()
 	}
 	return security.SignatureSize

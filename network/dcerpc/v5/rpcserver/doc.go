@@ -54,8 +54,9 @@
 // authenticator, including replay checks, before serving a call. A native
 // Windows DCE-style exchange completes in an authenticated alter_context.
 // The same service credentials enable DCE-style Kerberos SPNEGO at packet
-// integrity with negotiated header signing. Each request and response
-// fragment carries a MIC over the header, padded stub and security trailer.
+// integrity and, for AES-SHA1 enctypes, packet privacy. Both levels require
+// negotiated header signing. Each request and response authenticates the
+// header, padded stub and security trailer. Privacy also seals the padded stub.
 // The first protected call on a presentation context identifies its bound
 // interface in a signed verification trailer, which the dispatcher removes
 // before invoking the service.

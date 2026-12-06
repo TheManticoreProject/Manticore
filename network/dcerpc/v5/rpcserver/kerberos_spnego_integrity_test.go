@@ -45,7 +45,7 @@ func TestSPNEGOKerberosPacketIntegrity(t *testing.T) {
 		{name: "tampered mechanism list MIC", bind: kerberosIntegrityBind{mic: true, badMIC: true}},
 		{name: "wrong DCE third-leg nonce", bind: kerberosIntegrityBind{badNonce: true}},
 		{name: "wrong DCE third-leg context ID", bind: kerberosIntegrityBind{wrongContext: true}},
-		{name: "privacy bind requires its own provider", bind: kerberosIntegrityBind{level: pdu.AuthLevelPktPrivacy}},
+		{name: "privacy bind requires confidentiality", bind: kerberosIntegrityBind{level: pdu.AuthLevelPktPrivacy, rejectBind: true}},
 		{name: "header signing required", bind: kerberosIntegrityBind{noHeaderSign: true}},
 		{name: "DCE capability required", bind: kerberosIntegrityBind{omitFlags: gssapi.GSSDCEStyleFlag}},
 		{name: "integrity capability required", bind: kerberosIntegrityBind{omitFlags: gssapi.GSSIntegFlag}},
@@ -228,7 +228,9 @@ type kerberosIntegrityBind struct {
 	wrongContext  bool
 	noHeaderSign  bool
 	omitFlags     uint32
+	extraFlags    uint32
 	level         uint8
+	rejectBind    bool
 	rebindConnect bool
 }
 
@@ -254,6 +256,7 @@ func establishSPNEGOKerberosIntegrity(t *testing.T, service Service, options ker
 		Mutual: true, ZeroSeqNumber: true,
 	}
 	initOptions.Flags &^= options.omitFlags
+	initOptions.Flags |= options.extraFlags
 	apReq, initiator, err := gssapi.InitSecContext(initOptions)
 	if err != nil {
 		t.Fatal(err)
@@ -295,14 +298,14 @@ func establishSPNEGOKerberosIntegrity(t *testing.T, service Service, options ker
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.noHeaderSign || options.omitFlags != 0 || options.level != 0 {
+	if options.noHeaderSign || options.omitFlags != 0 || options.rejectBind {
 		if header.PacketType != pdu.PacketTypeBindNak {
 			t.Fatalf("Kerberos accepted integrity without required capabilities: %s", header.PacketType)
 		}
 		return nil, nil, pdu.SecTrailer{}
 	}
 	if header.PacketType != pdu.PacketTypeBindAck {
-		t.Fatalf("Kerberos SPNEGO integrity returned %s, want bind_ack", header.PacketType)
+		t.Fatalf("Kerberos SPNEGO level %d returned %s, want bind_ack", bind.SecTrailer.AuthLevel, header.PacketType)
 	}
 	if !header.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
 		t.Fatal("Kerberos integrity did not negotiate header signing")

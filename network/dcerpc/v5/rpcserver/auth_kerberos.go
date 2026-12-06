@@ -59,9 +59,10 @@ func wrapBareAPReq(token []byte) ([]byte, bool, error) {
 	return token, false, nil
 }
 
-func (d *Dispatcher) startSPNEGOKerberosIntegrity(trailer *pdu.SecTrailer, init *spnego.NegTokenInit, packetFlags pdu.PFCFlags) (*authState, []byte, error) {
-	if trailer.AuthLevel != pdu.AuthLevelPktIntegrity || !packetFlags.Has(pdu.PFCSupportHeaderSign) {
-		return nil, nil, fmt.Errorf("Kerberos SPNEGO requires packet integrity with header signing")
+func (d *Dispatcher) startSPNEGOKerberos(trailer *pdu.SecTrailer, init *spnego.NegTokenInit, packetFlags pdu.PFCFlags) (*authState, []byte, error) {
+	privacy := trailer.AuthLevel == pdu.AuthLevelPktPrivacy
+	if (!privacy && trailer.AuthLevel != pdu.AuthLevelPktIntegrity) || !packetFlags.Has(pdu.PFCSupportHeaderSign) {
+		return nil, nil, fmt.Errorf("Kerberos SPNEGO requires packet protection with header signing")
 	}
 	token, _, err := wrapBareAPReq(init.MechToken)
 	if err != nil {
@@ -77,6 +78,9 @@ func (d *Dispatcher) startSPNEGOKerberosIntegrity(trailer *pdu.SecTrailer, init 
 	flags := binary.LittleEndian.Uint32(ctx.Authenticator().Cksum.Checksum[checksumFlagsOffset:])
 	if !ctx.AwaitingDCEReply() || flags&gssapi.GSSIntegFlag == 0 {
 		return nil, nil, fmt.Errorf("Kerberos did not negotiate DCE-style integrity")
+	}
+	if privacy && (flags&gssapi.GSSConfFlag == 0 || ctx.SignOnlyWrapTokenLen() == 0) {
+		return nil, nil, fmt.Errorf("Kerberos did not negotiate supported DCE-style confidentiality")
 	}
 	_, apRep, err := gssapi.UnwrapToken(reply)
 	if err != nil {
