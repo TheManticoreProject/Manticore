@@ -22,6 +22,7 @@ var handlers = map[codes.CommandCode]handler{
 	codes.SMB2_FLUSH:           (*Connection).flush,
 	codes.SMB2_READ:            (*Connection).read,
 	codes.SMB2_WRITE:           (*Connection).write,
+	codes.SMB2_LOCK:            (*Connection).lock,
 	codes.SMB2_IOCTL:           (*Connection).ioctl,
 	codes.SMB2_ECHO:            (*Connection).echo,
 	codes.SMB2_QUERY_DIRECTORY: (*Connection).queryDirectory,

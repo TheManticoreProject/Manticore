@@ -10,7 +10,7 @@
 // Served: the SMB1 to SMB2 negotiate upgrade, every dialect from 2.0.2 to 3.1.1
 // with the 3.1.1 negotiate contexts and pre-authentication integrity, NTLM and
 // Kerberos session setup over SPNEGO with guest and anonymous policies, tree
-// connect, CREATE, CLOSE, READ, WRITE, FLUSH, QUERY_INFO, SET_INFO,
+// connect, CREATE, CLOSE, READ, WRITE, FLUSH, immediate byte-range LOCK, QUERY_INFO, SET_INFO,
 // QUERY_DIRECTORY, CHANGE_NOTIFY (through a FileSystem that implements the SMB1
 // package's Watcher), CANCEL, ECHO, compounded requests, credits, signing (HMAC-SHA256,
 // AES-CMAC, AES-GMAC), TRANSFORM_HEADER encryption (AES-CCM and AES-GCM) and the
@@ -29,11 +29,9 @@
 // NTLM responses — and ServeConn serves an already established transport, for a
 // proxy that owns the socket.
 //
-// Not implemented: LOCK and the security-descriptor info classes are answered
-// STATUS_NOT_SUPPORTED; a pipe handle answers no command but READ, WRITE,
-// IOCTL and CLOSE; multichannel session binding is refused with STATUS_REQUEST_NOT_ACCEPTED; and
-// the durable-handle create contexts are ignored, so the open is granted as an
-// ordinary handle.
+// Contended LOCK requests return immediately. Pipe handles accept READ, WRITE,
+// IOCTL and CLOSE. Multichannel session binding returns STATUS_REQUEST_NOT_ACCEPTED.
+// Durable-handle create contexts result in ordinary handles.
 //
 // Source: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/
 package server

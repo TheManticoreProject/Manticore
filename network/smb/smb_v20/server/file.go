@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -45,6 +46,7 @@ type Open struct {
 	isDir         bool
 	access        uint32 // granted rights
 	shareAccess   uint32 // FILE_SHARE_* the open allows others
+	byteLocks     *fileByteRangeLocks
 	deleteOnClose bool
 	search        *search
 	quotaScanned  bool
@@ -141,6 +143,8 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		session: r.session, tree: r.tree, path: path,
 		access: access, shareAccess: req.ShareAccess, deleteOnClose: deleteOnClose,
 	}
+	share.pathMutex.RLock()
+	defer share.pathMutex.RUnlock()
 	// Checked before the backend opens anything, so a refused open cannot truncate.
 	if !c.server.shareModes.acquire(open) {
 		return nt_status.NT_STATUS_SHARING_VIOLATION
@@ -168,6 +172,7 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 
 	open.id, open.persistent = c.newFileID()
 	open.file, open.isDir = file, attr.IsDir
+	c.server.byteLocks.addOpen(open, attr)
 	c.opens[open.id] = open
 	c.server.openFiles.add(open)
 	r.fileID = open.fileID()
@@ -329,6 +334,7 @@ func (c *Connection) closeOpen(open *Open) error {
 	c.cleanupNotifies(open)
 	c.server.oplocks.release(open)
 	c.server.shareModes.release(open)
+	c.server.byteLocks.closeOpen(c, open)
 	open.file.Close()
 	if !open.deleteOnClose {
 		return nil
@@ -365,8 +371,17 @@ func (c *Connection) read(r *request, resp *response) nt_status.NT_STATUS {
 	} else {
 		limit = min(limit, 1<<16)
 	}
-	if req.Length > limit {
+	if req.Length > limit || req.Offset > uint64(math.MaxInt64)-uint64(req.Length) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
+	}
+
+	locks := open.byteLocks
+	locks.mutex.RLock()
+	defer locks.mutex.RUnlock()
+	bytes := byteRange{offset: req.Offset, length: uint64(req.Length)}
+	// MS-FSA 2.1.5.3 checks the full requested range before handling EOF.
+	if req.Length != 0 && conflictsWithByteRange(locks.held, open, bytes, false, false) {
+		return nt_status.NT_STATUS_FILE_LOCK_CONFLICT
 	}
 
 	data := make([]byte, req.Length)
@@ -400,11 +415,24 @@ func (c *Connection) write(r *request, resp *response) nt_status.NT_STATUS {
 	if open.isDir {
 		return nt_status.NT_STATUS_INVALID_DEVICE_REQUEST
 	}
-	if uint32(len(req.Data)) > c.server.config.MaxWriteSize {
+	if uint32(len(req.Data)) > c.server.config.MaxWriteSize ||
+		req.Offset > uint64(math.MaxInt64)-uint64(len(req.Data)) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
+	}
+	if len(req.Data) == 0 {
+		// MS-FSA 2.1.5.4 returns success before performing backing I/O.
+		resp.command = commands.NewWriteResponse()
+		return nt_status.NT_STATUS_SUCCESS
 	}
 
 	c.server.oplocks.breakOthers(open)
+	locks := open.byteLocks
+	locks.mutex.RLock()
+	defer locks.mutex.RUnlock()
+	bytes := byteRange{offset: req.Offset, length: uint64(len(req.Data))}
+	if conflictsWithByteRange(locks.held, open, bytes, true, false) {
+		return nt_status.NT_STATUS_FILE_LOCK_CONFLICT
+	}
 	n, err := open.file.WriteAt(req.Data, int64(req.Offset))
 	if err != nil {
 		return smb1.StatusForFSError(err)

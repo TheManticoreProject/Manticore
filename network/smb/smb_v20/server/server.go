@@ -73,6 +73,10 @@ type Config struct {
 	MaxOpensPerConnection    int
 	MaxNotifiesPerConnection int
 
+	// MaxLocksPerConnection bounds the byte-range locks that a connection's
+	// opens may hold. Zero uses the same default as the SMB1 server.
+	MaxLocksPerConnection int
+
 	// MaxConnections bounds the connections served at once; one arriving at the
 	// limit is closed. Zero applies the default and a negative value means
 	// unbounded.
@@ -145,6 +149,10 @@ type Share struct {
 	// ReadOnly and backend restrictions also apply to any granted access.
 	// It may be invoked concurrently for separate connections.
 	AccessPolicy func(ShareIdentity) ShareAccess
+
+	// A rename and the movement of path-keyed opens are one step relative to
+	// CREATE, including on backends without stable file IDs.
+	pathMutex sync.RWMutex
 }
 
 // Server is an SMB 2/3 server.
@@ -152,6 +160,7 @@ type Server struct {
 	config     Config
 	oplocks    *oplockTable
 	shareModes *shareModes
+	byteLocks  *byteRangeLocks
 	openFiles  *openRegistry
 
 	mutex     sync.RWMutex
@@ -215,6 +224,9 @@ func NewServer(config Config) (*Server, error) {
 	if config.MaxNotifiesPerConnection == 0 {
 		config.MaxNotifiesPerConnection = DefaultMaxNotifiesPerConnection
 	}
+	if config.MaxLocksPerConnection <= 0 {
+		config.MaxLocksPerConnection = smb1.DefaultMaxLocksPerConnection
+	}
 	if config.MaxReadSize == 0 {
 		config.MaxReadSize = DefaultMaxIOSize
 	}
@@ -235,6 +247,7 @@ func NewServer(config Config) (*Server, error) {
 		config:     config,
 		oplocks:    newOplockTable(),
 		shareModes: newShareModes(),
+		byteLocks:  newByteRangeLocks(),
 		openFiles:  newOpenRegistry(),
 		shares:     make(map[string]*Share),
 		conns:      make(map[*Connection]struct{}),

@@ -54,6 +54,7 @@ type Connection struct {
 	credits    creditWindow
 	sessions   map[uint64]*Session
 	opens      map[uint64]*Open
+	locksHeld  int // owned by the connection's serving goroutine
 	nextTreeID uint32
 	// notifies are the CHANGE_NOTIFY requests still pending, by AsyncId.
 	notifies    map[uint64]*pendingNotify
