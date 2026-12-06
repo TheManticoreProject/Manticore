@@ -1,6 +1,7 @@
 package rpcpipe
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/rpcserver"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/windows/fileflags"
+	mssrvs "github.com/TheManticoreProject/Manticore/windows/protocols/ms-srvs"
 )
 
 // ShareEntry is one share as an enumeration reports it.
@@ -34,6 +36,8 @@ type ShareEntry struct {
 type Options struct {
 	// ServerName is the host name the built-in RPC services report.
 	ServerName string
+	// ServerComment is the public remark reported at levels 101 and 102.
+	ServerComment string
 
 	// DomainName is the workgroup or domain wkssvc reports.
 	DomainName string
@@ -45,6 +49,15 @@ type Options struct {
 	// version.
 	VersionMajor uint32
 	VersionMinor uint32
+
+	// AuthorizeSrvsvc grants a privileged request to a verified SMB account.
+	// It may be called concurrently. Nil denies privileged requests.
+	AuthorizeSrvsvc func(domain, username string, opnum uint16, level uint32) bool
+
+	// ServerInfo102 configures the additional fields for NetrServerGetInfo
+	// level 102. The handler copies it, supplies the shared basic fields from
+	// its server configuration, and reports zero licenses. Nil denies this level.
+	ServerInfo102 *mssrvs.SERVER_INFO_102
 
 	// Shares supplies the shares an enumeration reports, called afresh on each
 	// call so a share added later appears without the handler being told.
@@ -83,8 +96,8 @@ const (
 // point of the package: a mismatch is a compile error here rather than a share
 // that refuses every pipe at run time.
 var (
-	_ server.PipeHandler = (*Handler)(nil)
-	_ server.PipeSession = (*Session)(nil)
+	_ server.AuthenticatedPipeHandler = (*Handler)(nil)
+	_ server.PipeSession              = (*Session)(nil)
 )
 
 // Handler answers RPC calls on the pipes of an IPC$ share.
@@ -134,13 +147,21 @@ func newHandler(options Options, srvsvcName string) *Handler {
 	if versionMajor == 0 && versionMinor == 0 {
 		versionMajor, versionMinor = defaultVersionMajor, defaultVersionMinor
 	}
+	var serverInfo102 *mssrvs.SERVER_INFO_102
+	if options.ServerInfo102 != nil {
+		configured := *options.ServerInfo102
+		serverInfo102 = &configured
+	}
 
 	served := map[string][]rpcserver.Service{
 		"srvsvc": {&srvsvcService{
-			shares:       shares,
-			serverName:   srvsvcName,
-			versionMajor: versionMajor,
-			versionMinor: versionMinor,
+			shares:        shares,
+			serverName:    srvsvcName,
+			serverComment: options.ServerComment,
+			versionMajor:  versionMajor,
+			versionMinor:  versionMinor,
+			authorize:     options.AuthorizeSrvsvc,
+			serverInfo102: serverInfo102,
 		}},
 		"wkssvc": {&wkssvcService{
 			serverName:   options.ServerName,
@@ -231,6 +252,18 @@ func (h *Handler) OpenPipe(name string) (server.PipeSession, error) {
 // OpenPipeForPeer opens a pipe whose RPC association can join a group held by
 // another live pipe open that the SMB transport identifies as the same peer.
 func (h *Handler) OpenPipeForPeer(name, peer string) (server.PipeSession, error) {
+	return h.openPipe(context.Background(), name, peer)
+}
+
+type pipeIdentityKey struct{}
+
+// OpenPipeForIdentity opens a pipe for an account verified by SMB session setup.
+// The identity is scoped to the new RPC association.
+func (h *Handler) OpenPipeForIdentity(name, peer string, identity server.PipeIdentity) (server.PipeSession, error) {
+	return h.openPipe(context.WithValue(context.Background(), pipeIdentityKey{}, identity), name, peer)
+}
+
+func (h *Handler) openPipe(ctx context.Context, name, peer string) (server.PipeSession, error) {
 	endpoint := normalisePipeName(name)
 	dispatcher, served := h.endpoints[endpoint]
 	if !served {
@@ -242,7 +275,7 @@ func (h *Handler) OpenPipeForPeer(name, peer string) (server.PipeSession, error)
 
 	logger.Debugf("rpcpipe: opened %q", endpoint)
 	address := `\PIPE\` + strings.ReplaceAll(endpoint, "/", `\`)
-	return &Session{name: endpoint, association: dispatcher.OpenWithPeer(address, peer)}, nil
+	return &Session{name: endpoint, association: dispatcher.OpenWithContext(ctx, address, peer)}, nil
 }
 
 // Session is one open of a pipe served by a Handler.

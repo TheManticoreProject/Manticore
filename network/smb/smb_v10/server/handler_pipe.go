@@ -49,6 +49,19 @@ type PeerPipeHandler interface {
 	OpenPipeForPeer(name, peer string) (PipeSession, error)
 }
 
+// PipeIdentity is the account verified by SMB session setup.
+type PipeIdentity struct {
+	Domain   string
+	Username string
+}
+
+// AuthenticatedPipeHandler receives the verified account on authenticated
+// pipe opens. Guest and anonymous opens use the ordinary peer method.
+type AuthenticatedPipeHandler interface {
+	PeerPipeHandler
+	OpenPipeForIdentity(name, peer string, identity PipeIdentity) (PipeSession, error)
+}
+
 func (c *Connection) openPipeSession(tree *Tree, name string) (PipeSession, error) {
 	pipes := tree.Share.Pipes
 	if handler, ok := pipes.(PeerPipeHandler); ok {
@@ -56,6 +69,11 @@ func (c *Connection) openPipeSession(tree *Tree, name string) (PipeSession, erro
 		if session := c.sessions[tree.SessionUID]; session != nil {
 			// Named-pipe RPC groups can be shared by opens in this SMB session.
 			peer = fmt.Sprintf("smb1:%p", session)
+			// Only an authenticated session owns a key. The account strings on a
+			// guest session are unverified claims.
+			if authenticated, ok := handler.(AuthenticatedPipeHandler); ok && session.CanSign() {
+				return authenticated.OpenPipeForIdentity(name, peer, PipeIdentity{Domain: session.Domain, Username: session.Username})
+			}
 		}
 		return handler.OpenPipeForPeer(name, peer)
 	}

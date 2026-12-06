@@ -1,6 +1,7 @@
 package rpcpipe
 
 import (
+	"context"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -10,6 +11,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ndr"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/rpcserver"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/windows/errors/win32"
 	mssrvs "github.com/TheManticoreProject/Manticore/windows/protocols/ms-srvs"
 )
@@ -22,9 +24,12 @@ type srvsvcService struct {
 	// shares supplies the shares to report, called afresh for each request.
 	shares func() []ShareEntry
 
-	serverName   string
-	versionMajor uint32
-	versionMinor uint32
+	serverName    string
+	serverComment string
+	versionMajor  uint32
+	versionMinor  uint32
+	authorize     func(domain, username string, opnum uint16, level uint32) bool
+	serverInfo102 *mssrvs.SERVER_INFO_102
 }
 
 // netrShareEnumRequest is the [in] parameter set of NetrShareEnum.
@@ -60,16 +65,26 @@ func (s *srvsvcService) AbstractSyntax() syntax.SyntaxID {
 
 // Call runs one srvsvc method.
 func (s *srvsvcService) Call(opnum uint16, stub []byte) ([]byte, error) {
+	return s.CallContext(context.Background(), opnum, stub)
+}
+
+func (s *srvsvcService) CallContext(ctx context.Context, opnum uint16, stub []byte) ([]byte, error) {
 	switch opnum {
 	case srvsvc.OpnumNetrShareEnum:
 		return s.netrShareEnum(stub)
 	case srvsvc.OpnumNetrShareGetInfo:
 		return s.netrShareGetInfo(stub)
 	case srvsvc.OpnumNetrServerGetInfo:
-		return s.netrServerGetInfo(stub)
+		return s.netrServerGetInfo(ctx, stub)
 	default:
 		return nil, rpcserver.ErrUnknownOpnum
 	}
+}
+
+func (s *srvsvcService) authorized(ctx context.Context, opnum uint16, level ndr.DWORD) bool {
+	identity, ok := ctx.Value(pipeIdentityKey{}).(server.PipeIdentity)
+	return ok && identity.Username != "" && s.authorize != nil &&
+		s.authorize(identity.Domain, identity.Username, opnum, uint32(level))
 }
 
 type netrShareGetInfoRequest struct {
