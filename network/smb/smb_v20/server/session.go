@@ -131,7 +131,7 @@ func (c *Connection) authenticate(session *Session, token []byte) ([]byte, *iden
 	}
 
 	config := c.server.config
-	info, err := targetinfo.BuildServerTargetInfo(config.ServerName, config.DomainName, config.DNSComputerName, config.DNSDomainName, nil)
+	info, err := targetinfo.BuildCurrentServerTargetInfo(config.ServerName, config.DomainName, config.DNSComputerName, config.DNSDomainName)
 	if err != nil {
 		return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
 	}

@@ -1,10 +1,13 @@
 package targetinfo
 
 import (
+	"encoding/binary"
 	"fmt"
+	"time"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/avpair"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
+	msdtyp "github.com/TheManticoreProject/Manticore/windows/ms-dtyp"
 )
 
 // MaxTargetInfoLength is the largest TargetInfo that can be advertised. The
@@ -115,4 +118,12 @@ func BuildServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerNa
 	}
 
 	return Build(pairs)
+}
+
+// BuildCurrentServerTargetInfo includes the server's current FILETIME in a
+// locally generated CHALLENGE ([MS-NLMP] 2.2.2.1).
+func BuildCurrentServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerName, dnsDomainName string) ([]byte, error) {
+	now := msdtyp.NewFILETIMEFromTime(time.Now()).Uint64()
+	timestamp := binary.LittleEndian.AppendUint64(nil, now)
+	return BuildServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerName, dnsDomainName, timestamp)
 }
