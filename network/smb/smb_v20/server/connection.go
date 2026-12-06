@@ -45,6 +45,7 @@ type Connection struct {
 	clientSecurityMode securitymode.SecurityMode
 	clientDialects     []dialects.Dialect
 	capabilities       capabilities.Capabilities
+	maxTransactSize    uint32
 	securityMode       securitymode.SecurityMode
 	cipher             uint16
 	signingAlgorithm   int
@@ -352,7 +353,7 @@ func (c *Connection) process(r, previous *request, previousStatus nt_status.NT_S
 	resp.sign = resp.sign || h.Flags.IsSigned() || (r.session != nil && r.session.signingRequired)
 
 	_, hasErrorBody := resp.command.(*commands.ErrorResponse)
-	if resp.command == nil || (!status.IsSuccess() && !carriesBody(status) && !hasErrorBody) {
+	if resp.command == nil || (!status.IsSuccess() && !carriesBody(h.Command, status) && !hasErrorBody) {
 		resp.command = commands.NewErrorResponse(h.Command)
 	}
 	// Warnings such as STATUS_NO_MORE_FILES are normal outcomes, not refusals.
@@ -431,8 +432,10 @@ func (c *Connection) authorizeSession(r *request) nt_status.NT_STATUS {
 
 // carriesBody reports whether a non-success status still comes with the
 // command's own response rather than an ERROR response.
-func carriesBody(status nt_status.NT_STATUS) bool {
-	return status == nt_status.NT_STATUS_MORE_PROCESSING_REQUIRED || status == nt_status.NT_STATUS_BUFFER_OVERFLOW
+func carriesBody(command codes.CommandCode, status nt_status.NT_STATUS) bool {
+	return status == nt_status.NT_STATUS_MORE_PROCESSING_REQUIRED ||
+		status == nt_status.NT_STATUS_BUFFER_OVERFLOW ||
+		(command == codes.SMB2_QUERY_INFO && status == nt_status.NT_STATUS_NO_MORE_ENTRIES)
 }
 
 // responseHeader builds the header correlated to a request.
