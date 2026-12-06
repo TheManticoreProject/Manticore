@@ -33,6 +33,7 @@ import (
 )
 
 type ldapEnv struct {
+	KDC    string
 	Realm  string
 	User   string
 	Pass   string
@@ -41,18 +42,18 @@ type ldapEnv struct {
 
 func requireLDAPEnv(t *testing.T) ldapEnv {
 	t.Helper()
-	kdc := os.Getenv("KRB5_TEST_KDC")
 	e := ldapEnv{
+		KDC:    os.Getenv("KRB5_TEST_KDC"),
 		Realm:  os.Getenv("KRB5_TEST_REALM"),
 		User:   os.Getenv("KRB5_TEST_USER"),
 		Pass:   os.Getenv("KRB5_TEST_PASS"),
 		Target: os.Getenv("KRB5_TEST_TARGET"),
 	}
-	if kdc == "" || e.Realm == "" || e.User == "" || e.Pass == "" {
+	if e.KDC == "" || e.Realm == "" || e.User == "" || e.Pass == "" {
 		t.Skip("set KRB5_TEST_KDC/KRB5_TEST_REALM/KRB5_TEST_USER/KRB5_TEST_PASS to run the live LDAP Kerberos tests")
 	}
 	if e.Target == "" {
-		e.Target = kdc
+		e.Target = e.KDC
 	}
 	return e
 }
@@ -72,10 +73,11 @@ func (e ldapEnv) creds(t *testing.T) *credentials.Credentials {
 // RootDSE and does a base-object search on the default naming context.
 func gssapiBindAndSearch(t *testing.T, e ldapEnv, layer func(*ldap.Session)) {
 	t.Helper()
-	s, err := ldap.NewSession(e.Target, 389, e.creds(t), false, true)
+	s, err := ldap.NewSession(e.KDC, 389, e.creds(t), false, true)
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
+	s.SetKerberosSPNHostname(e.Target)
 	if layer != nil {
 		layer(s)
 	}
@@ -117,9 +119,8 @@ func TestLiveLDAP_GSSAPI_Seal(t *testing.T) {
 	gssapiBindAndSearch(t, e, func(s *ldap.Session) { s.SetGSSAPISealing() })
 }
 
-// TestLiveLDAP_GSSAPI_AuthOnly binds with GSSAPI and no security layer (the
-// historical default) and searches, confirming the auth-only path also works.
-func TestLiveLDAP_GSSAPI_AuthOnly(t *testing.T) {
+// TestLiveLDAP_GSSAPI_Default binds and searches using the default security layer.
+func TestLiveLDAP_GSSAPI_Default(t *testing.T) {
 	e := requireLDAPEnv(t)
 	gssapiBindAndSearch(t, e, nil)
 }

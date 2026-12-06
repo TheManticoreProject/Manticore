@@ -53,8 +53,8 @@ type Session struct {
 	// tlsSkipVerify disables certificate verification for LDAPS when explicitly set.
 	tlsSkipVerify bool
 	// gssapiLayer is the SASL GSSAPI security layer to negotiate for Kerberos
-	// binds (RFC 4752 §3.1). It defaults to no security layer (auth only); use
-	// SetGSSAPISigning / SetGSSAPISealing to request integrity or confidentiality.
+	// binds (RFC 4752 §3.1). It defaults to confidentiality over plain TCP
+	// and to no additional SASL layer over TLS.
 	gssapiLayer byte
 	// spnHostname overrides the hostname used to build the ldap/<host> service
 	// principal name for the Kerberos bind. It is empty by default, in which case
@@ -85,6 +85,7 @@ const DefaultPageSize uint32 = 1000
 
 // NewSession creates a new LDAP session with the provided configuration and credentials.
 // LDAPS verifies the server certificate and the connection host by default.
+// Kerberos binds over plain TCP require SASL sealing by default.
 //
 // Parameters:
 //
@@ -124,9 +125,10 @@ func NewSession(host string, port int, credentials *credentials.Credentials, use
 	// Config
 	s.useldaps = useldaps
 	s.usekerberos = usekerberos
-	// Preserve the historical default of an auth-only GSSAPI bind (no ongoing
-	// sign/seal); callers opt into a security layer explicitly.
 	s.gssapiLayer = saslLayerNone
+	if usekerberos && !useldaps {
+		s.gssapiLayer = saslLayerConfidentiality
+	}
 	// Preserve the historical page size every paged search used to hardcode.
 	s.pageSize = DefaultPageSize
 
@@ -312,26 +314,13 @@ func (s *Session) Connect() (bool, error) {
 		if serverCert != nil {
 			gssClient.channelBindings = gssapi.GSSChannelBindings(tlsServerEndPointCBT(serverCert))
 		}
-		s.gssClient = gssClient
-
-		err = ldapConnection.GSSAPIBindRequest(
-			gssClient,
-			&ldap.GSSAPIBindRequest{
-				ServicePrincipalName: servicePrincipalName,
-				AuthZID:              "",
-			},
-		)
+		err = bindKerberos(ldapConnection, sc, gssClient, servicePrincipalName)
 		if err != nil {
 			ldapConnection.Close()
 			return false, fmt.Errorf("error binding with Kerberos: %w", err)
 		}
 
-		// Install the negotiated security layer on the connection so subsequent
-		// PDUs are signed and/or sealed. A no-security-layer bind leaves the
-		// connection as a transparent pass-through.
-		if cipher := gssClient.securityLayer(); cipher != nil {
-			sc.activate(cipher)
-		}
+		s.gssClient = gssClient
 	} else {
 		if s.credentials.CanPassTheHash() {
 			// Bind with Pass the NT Hash using an NTLMSSP bind keyed on the NT hash,

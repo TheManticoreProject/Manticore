@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/go-ldap/ldap/v3"
+
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 
 	kerberos "github.com/TheManticoreProject/Manticore/network/kerberos/v5"
@@ -238,18 +240,41 @@ func selectSASLLayer(offer []byte, desired byte, authzid string) (resp []byte, c
 	return resp, chosen, serverMax, nil
 }
 
-// securityLayer returns the saslCipher for the negotiated layer, or nil if the
-// bind negotiated no security layer (in which case the connection stays a
-// pass-through). It must be called after NegotiateSaslAuth.
-func (g *nativeGSSAPIClient) securityLayer() saslCipher {
+// securityLayer checks that a successful bind negotiated the required layer
+// and supplies the cipher for subsequent LDAP messages.
+func (g *nativeGSSAPIClient) securityLayer() (saslCipher, error) {
+	if g.desiredLayer != 0 && g.desiredLayer != saslLayerNone && g.negotiatedLayer != g.desiredLayer {
+		return nil, fmt.Errorf("ldap gssapi: required SASL security layer %#02x was not negotiated", g.desiredLayer)
+	}
 	if g.negotiatedLayer == 0 || g.negotiatedLayer == saslLayerNone {
-		return nil
+		return nil, nil
 	}
 	return &gssSASLCipher{
 		ctx:  g.ctx,
 		seal: g.negotiatedLayer == saslLayerConfidentiality,
 		max:  g.serverMaxSend,
+	}, nil
+}
+
+type kerberosSASLClient interface {
+	ldap.GSSAPIClient
+	securityLayer() (saslCipher, error)
+}
+
+func bindKerberos(conn *ldap.Conn, transport *saslConn, client kerberosSASLClient, spn string) error {
+	if err := conn.GSSAPIBind(client, spn, ""); err != nil {
+		return err
 	}
+	// go-ldap accepts a successful LDAP reply with no SASL token after the
+	// AP-REP. Check the security layer before making the connection usable.
+	cipher, err := client.securityLayer()
+	if err != nil {
+		return err
+	}
+	if cipher != nil {
+		transport.activate(cipher)
+	}
+	return nil
 }
 
 // DeleteSecContext releases the TGT key material held by the client. The
