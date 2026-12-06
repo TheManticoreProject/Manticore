@@ -1,6 +1,10 @@
 package rpcpipe
 
 import (
+	"strings"
+	"unicode"
+	"unicode/utf16"
+
 	"github.com/TheManticoreProject/Manticore/logger"
 	srvsvc "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/4b324fc8-1670-01d3-1278-5a47bf6ee188/3.0"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ndr"
@@ -12,13 +16,10 @@ import (
 
 // srvsvcService answers the srvsvc interface ([MS-SRVS]).
 //
-// It serves NetrShareEnum and nothing else, because that is the method a client
-// calls to list shares — "net view", "smbclient -L" and Explorer's network
-// browser all reach a host through it. Every other opnum faults with
-// nca_s_op_rng_error, which is what a client expects from a server that does not
-// implement a method.
+// It serves basic share enumeration and lookup. Unimplemented methods fault
+// with nca_s_op_rng_error.
 type srvsvcService struct {
-	// shares supplies the shares to report, called afresh on each enumeration.
+	// shares supplies the shares to report, called afresh for each request.
 	shares func() []ShareEntry
 }
 
@@ -55,10 +56,98 @@ func (s *srvsvcService) AbstractSyntax() syntax.SyntaxID {
 
 // Call runs one srvsvc method.
 func (s *srvsvcService) Call(opnum uint16, stub []byte) ([]byte, error) {
-	if opnum != srvsvc.OpnumNetrShareEnum {
+	switch opnum {
+	case srvsvc.OpnumNetrShareEnum:
+		return s.netrShareEnum(stub)
+	case srvsvc.OpnumNetrShareGetInfo:
+		return s.netrShareGetInfo(stub)
+	default:
 		return nil, rpcserver.ErrUnknownOpnum
 	}
-	return s.netrShareEnum(stub)
+}
+
+type netrShareGetInfoRequest struct {
+	ServerName *ndr.WSTR `ndr:"unique"`
+	// Preserve the UTF-16 terminator so an unterminated name can receive
+	// ERROR_INVALID_PARAMETER as required by MS-SRVS.
+	NetName []uint16 `ndr:"inline,varying"`
+	Level   ndr.DWORD
+}
+
+type netrShareGetInfoResponse struct {
+	InfoStruct mssrvs.SHARE_INFO
+	Status     ndr.DWORD `ndr:"retval"`
+}
+
+// netrShareGetInfo returns the configured metadata supported by the share
+// enumeration (MS-SRVS 3.1.4.10).
+func (s *srvsvcService) netrShareGetInfo(stub []byte) ([]byte, error) {
+	var request netrShareGetInfoRequest
+	if err := ndr.Unmarshal(stub, &request); err != nil {
+		logger.Debugf("rpcpipe: srvsvc NetrShareGetInfo stub would not decode: %v", err)
+		return nil, rpcserver.ErrBadStub
+	}
+
+	response := netrShareGetInfoResponse{InfoStruct: mssrvs.SHARE_INFO{Tag: request.Level}}
+	name := decodeShareInfoName(request.NetName)
+	if name == "" {
+		response.Status = ndr.DWORD(win32.ERROR_INVALID_PARAMETER)
+		return ndr.Marshal(&response)
+	}
+	if request.Level != 0 && request.Level != 1 {
+		response.Status = ndr.DWORD(win32.ERROR_INVALID_LEVEL)
+		return ndr.Marshal(&response)
+	}
+
+	// The handler serves a single share namespace, so optional server aliases
+	// resolve to the same configured shares. Match Server.Share's uppercase keys.
+	nameKey := strings.ToUpper(name)
+	for _, entry := range s.shares() {
+		if strings.ToUpper(entry.Name) != nameKey {
+			continue
+		}
+		if request.Level == 0 {
+			response.InfoStruct.ShareInfo0 = &mssrvs.SHARE_INFO_0{Shi0Netname: ndr.WSTR(entry.Name)}
+		} else {
+			// MS-SRVS 3.1.4.10 clears the FS, SOFS and DFS cluster type bits.
+			const clusterShareTypes = 0x0E000000
+			response.InfoStruct.ShareInfo1 = &mssrvs.SHARE_INFO_1{
+				Shi1Netname: ndr.WSTR(entry.Name),
+				Shi1Type:    ndr.DWORD(entry.Type &^ clusterShareTypes),
+				Shi1Remark:  ndr.WSTR(entry.Comment),
+			}
+		}
+		return ndr.Marshal(&response)
+	}
+	response.Status = ndr.DWORD(win32.NERR_NetNameNotFound)
+	return ndr.Marshal(&response)
+}
+
+// decodeShareInfoName returns an empty string for invalid or empty names.
+func decodeShareInfoName(units []uint16) string {
+	end := len(units) - 1
+	if end < 1 || units[end] != 0 {
+		return ""
+	}
+	var name strings.Builder
+	for i := 0; i < end; i++ {
+		char := rune(units[i])
+		if char == 0 {
+			return ""
+		}
+		if utf16.IsSurrogate(char) {
+			i++
+			if i == end {
+				return ""
+			}
+			char = utf16.DecodeRune(char, rune(units[i]))
+			if char == unicode.ReplacementChar {
+				return ""
+			}
+		}
+		name.WriteRune(char)
+	}
+	return name.String()
 }
 
 // netrShareEnum answers NetrShareEnum, opnum 15 ([MS-SRVS] 3.1.4.8).
