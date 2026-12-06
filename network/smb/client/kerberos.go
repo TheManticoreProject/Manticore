@@ -43,7 +43,18 @@ func (c *Client) LoginKerberos(creds *credentials.Credentials, opts KerberosOpti
 	if err != nil {
 		return err
 	}
-	spn := opts.SPN
+	return c.LoginKerberosWithClient(kc, opts.SPN)
+}
+
+// LoginKerberosWithClient authenticates an SMB session with a caller-owned
+// Kerberos client. A caller can use the same client across sequential logins
+// while each SMB session establishes its own security context. If spn is empty,
+// the target is cifs/<host> using the name passed to Dial. The caller manages
+// the lifetime of the Kerberos client.
+func (c *Client) LoginKerberosWithClient(kc *kerberos.KerberosClient, spn string) error {
+	if kc == nil {
+		return fmt.Errorf("kerberos login requires a Kerberos client")
+	}
 	if spn == "" {
 		spn = "cifs/" + c.host
 	}

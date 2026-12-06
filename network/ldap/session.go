@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 
+	kerberos "github.com/TheManticoreProject/Manticore/network/kerberos/v5"
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 
@@ -43,7 +44,8 @@ type Session struct {
 	namingContextsMu sync.Mutex
 	namingContexts   namingContextCache
 	// Credentials
-	credentials *credentials.Credentials
+	credentials    *credentials.Credentials
+	kerberosClient *kerberos.KerberosClient
 	// Config
 	useldaps    bool
 	startTLS    bool
@@ -249,6 +251,18 @@ func (s *Session) SetKerberosSPNHostname(hostname string) {
 	s.spnHostname = hostname
 }
 
+// SetKerberosClient uses a caller-owned client for this session's Kerberos
+// bind. Create the session with usekerberos enabled and call this before Connect.
+// The same Kerberos client can be used across sequential sessions. The caller
+// manages its lifetime, and each LDAP session establishes its own GSS context.
+func (s *Session) SetKerberosClient(client *kerberos.KerberosClient) error {
+	if !s.usekerberos || client == nil {
+		return fmt.Errorf("LDAP requires a Kerberos session and a Kerberos client")
+	}
+	s.kerberosClient = client
+	return nil
+}
+
 // kerberosSPNHostname returns the hostname the ldap SPN is built from: the override
 // when one was set, otherwise the connection host.
 func (s *Session) kerberosSPNHostname() string {
@@ -313,12 +327,9 @@ func (s *Session) Connect() (bool, error) {
 
 	// Use Kerberos
 	if s.usekerberos {
-		// Native (stdlib-only) GSSAPI SASL bind; the DC is both the LDAP server
-		// and the KDC. Realm is the credentials' domain, upper-cased by
-		// newNativeGSSAPIClient.
 		// The SPN is built from the DC's FQDN when host is an IP (see spnHostname).
 		servicePrincipalName := fmt.Sprintf("ldap/%s", s.kerberosSPNHostname())
-		gssClient, gerr := newNativeGSSAPIClient(s.host, s.credentials.GetDomain(), s.credentials)
+		gssClient, gerr := s.newKerberosSASLClient()
 		if gerr != nil {
 			ldapConnection.Close()
 			return false, fmt.Errorf("error initializing Kerberos: %w", gerr)
