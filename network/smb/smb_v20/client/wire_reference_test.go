@@ -74,14 +74,11 @@ func TestNegotiateRequestMatchesTheRecording(t *testing.T) {
 	// that intentional client evolution while retaining the historical capture.
 	binary.LittleEndian.PutUint32(want[32:36], windowsClientProcessID)
 
-	// The corpus was recorded while the client still offered an
-	// SMB2_COMPRESSION_CAPABILITIES context. It is no longer sent, because the
-	// client cannot decode compressed responses (see
-	// TestNegotiateOffersNoCompressionByDefault). The context list itself is
-	// masked below, so only NegotiateContextCount differs: account for the
-	// dropped context there.
+	// Normalize the two contexts retired since this capture. The client
+	// cannot decode compression and its TCP transport cannot offer QUIC
+	// encryption. The context list itself is masked below.
 	count := binary.LittleEndian.Uint16(want[64+32 : 64+34])
-	binary.LittleEndian.PutUint16(want[64+32:64+34], count-1)
+	binary.LittleEndian.PutUint16(want[64+32:64+34], count-2)
 
 	ft := &fakeTransport{responses: [][]byte{cannedNegotiateResponse(t)}}
 	c := newTestClient(ft)

@@ -38,9 +38,10 @@ func (c *Client) Negotiate() error {
 	c.Connection.ClientSecurityMode = req.SecurityMode
 
 	// SMB 3.1.1 negotiate contexts: pre-auth integrity (SHA-512 + random salt),
-	// encryption ciphers in preference order, the server's hostname (so a
-	// virtual-hosted server can select the correct node), and transport-level
-	// security acceptance. They are sent only when 3.1.1 is offered: otherwise
+	// encryption ciphers in preference order, and the server's hostname (so a
+	// virtual-hosted server can select the correct node). The transport-level
+	// encryption offer is for QUIC ([MS-SMB2] 3.2.4.2.2.2).
+	// Contexts are sent only when 3.1.1 is offered: otherwise
 	// [MS-SMB2] 2.2.3 reserves the NegotiateContext fields, and the
 	// ClientStartTime they overlay MUST be zero.
 	if offersSMB311(req.Dialects) {
@@ -56,7 +57,6 @@ func (c *Client) Negotiate() error {
 			commands.NewPreauthIntegrityContext(salt),
 			commands.NewEncryptionContext(profile.Ciphers),
 			commands.NewNetnameContext(serverName),
-			commands.NewTransportCapabilitiesContext(commands.SMB2_ACCEPT_TRANSPORT_LEVEL_SECURITY),
 		}
 		if len(profile.SigningAlgorithms) > 0 {
 			req.Contexts = append(req.Contexts,
