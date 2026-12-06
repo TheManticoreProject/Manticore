@@ -177,12 +177,10 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	c.server.openFiles.add(open)
 	r.fileID = open.fileID()
 
-	if flags.Write || flags.Truncate || deleteOnClose {
-		c.server.oplocks.breakOthers(open)
-	}
 	answer := commands.NewCreateResponse()
 	requestContexts, _ := createcontext.Parse(req.CreateContexts)
-	oplock, responseContexts := c.server.oplocks.grant(c, open, req.RequestedOplockLevel, requestContexts)
+	writeOpen := flags.Write || flags.Truncate || deleteOnClose
+	oplock, responseContexts := c.server.oplocks.grant(c, open, req.RequestedOplockLevel, requestContexts, resp, writeOpen)
 	answer.OplockLevel = oplock
 	answer.CreateAction = fileOpened
 	switch {

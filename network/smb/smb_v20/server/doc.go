@@ -21,8 +21,9 @@
 // and an open whose share mode conflicts with another is refused with
 // STATUS_SHARING_VIOLATION.
 //
-// Oplocks are granted at level II and leases with read caching only, and broken
-// with a server-initiated notification when another handle changes the file.
+// Oplocks are granted at level II and leases with read caching only. Byte-range
+// locks inside a file's allocation prevent new grants and break incompatible
+// grants, as do changes through other handles.
 //
 // A Handler chain runs before the built-in dispatch, as in the SMB1 server, so a
 // caller can observe or answer any request — CaptureHandler uses it to harvest
