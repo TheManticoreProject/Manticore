@@ -195,9 +195,13 @@ func newDatabase(r io.ReaderAt, closer io.Closer) (*Database, error) {
 // offset is (pageNum+1)*pageSize).
 func (d *Database) getPage(pageNum uint32) (*page, error) {
 	buf := make([]byte, d.pageSize)
-	off := int64(pageNum+1) * int64(d.pageSize)
-	if _, err := d.r.ReadAt(buf, off); err != nil && err != io.EOF {
+	off := (int64(pageNum) + 1) * int64(d.pageSize)
+	n, err := d.r.ReadAt(buf, off)
+	if err != nil && err != io.EOF {
 		return nil, fmt.Errorf("ese: read page %d: %w", pageNum, err)
+	}
+	if n != len(buf) {
+		return nil, fmt.Errorf("ese: read page %d: got %d of %d bytes: %w", pageNum, n, len(buf), io.ErrUnexpectedEOF)
 	}
 	return d.newPage(buf)
 }
