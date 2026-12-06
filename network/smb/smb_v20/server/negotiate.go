@@ -164,6 +164,9 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	if (revision == dialects.SMB2_DIALECT_3_0_0 || revision == dialects.SMB2_DIALECT_3_0_2) && c.cipher != 0 {
 		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_ENCRYPTION
 	}
+	if security.IsSMB3(revision) && c.server.hasDirectoryLeasing() {
+		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_DIRECTORY_LEASING
+	}
 
 	maxRead := c.negotiatedReadLimit()
 	maxWrite := c.negotiatedWriteLimit()

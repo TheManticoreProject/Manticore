@@ -8,11 +8,13 @@ import (
 	"io"
 	"math"
 	"os"
+	"strings"
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/logger"
 	"github.com/TheManticoreProject/Manticore/network/smb/common/dfs"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/createcontext"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
@@ -37,21 +39,23 @@ type Open struct {
 	// c.opens. persistent is the Persistent half, an independent random value:
 	// Windows returns two unrelated numbers here, so equal halves counting from
 	// one per connection (which is what a plain counter gives) is a fingerprint.
-	id            uint64
-	persistent    uint64
-	session       *Session
-	tree          *Tree
-	path          string
-	file          smb1.File
-	isDir         bool
-	access        uint32 // granted rights
-	shareAccess   uint32 // FILE_SHARE_* the open allows others
-	link          *openLink
-	byteLocks     *fileByteRangeLocks
-	deleteOnClose bool
-	search        *search
-	quotaScanned  bool
-	notifies      []*pendingNotify
+	id             uint64
+	persistent     uint64
+	session        *Session
+	tree           *Tree
+	path           string
+	file           smb1.File
+	leaseStore     smb1.FileSystem
+	isDir          bool
+	access         uint32 // granted rights
+	shareAccess    uint32 // FILE_SHARE_* the open allows others
+	link           *openLink
+	byteLocks      *fileByteRangeLocks
+	directoryLease directoryLeaseFile
+	deleteOnClose  bool
+	search         *search
+	quotaScanned   bool
+	notifies       []*pendingNotify
 
 	// The namespace lock protects the operation path and its rename generation.
 	spelling       string
@@ -70,7 +74,12 @@ type Open struct {
 }
 
 // fs returns the backend the open lives on.
-func (o *Open) fs() smb1.FileSystem { return o.tree.Share.FS }
+func (o *Open) fs() smb1.FileSystem {
+	if o.leaseStore != nil {
+		return o.leaseStore
+	}
+	return o.tree.Share.FS
+}
 
 // currentPath returns the share-relative path the open's file has now, which
 // a rename through any open of it, or of a directory above it, changes.
@@ -163,6 +172,16 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		return nt_status.NT_STATUS_ACCESS_DENIED
 	}
 
+	requestContexts, _ := createcontext.Parse(req.CreateContexts)
+	lease, offered := requestedLease(c.dialect, requestContexts)
+	offered = offered && req.RequestedOplockLevel == commands.SMB2_OPLOCK_LEVEL_LEASE
+	identity := leaseIdentity{client: c.clientGUID, key: lease.LeaseKey}
+	checkLease := offered && c.server.config.EnableDirectoryLeasing
+	if checkLease {
+		release := c.server.oplocks.reserveLeaseCreate(identity)
+		defer release()
+	}
+
 	open := &Open{
 		session: r.session, tree: r.tree, path: path,
 		access: access, shareAccess: req.ShareAccess, deleteOnClose: deleteOnClose,
@@ -174,6 +193,25 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	if err != nil {
 		return smb1.StatusForFSError(err)
 	}
+	existing, statErr := share.FS.Stat(path)
+	existed := statErr == nil
+	memory, isMemory := share.FS.(*smb1.MemoryFileSystem)
+	directoryLeasing := isMemory && c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_DIRECTORY_LEASING)
+	var boundDirectory directoryLeaseFile
+	if checkLease {
+		var active bool
+		boundDirectory, active = c.server.oplocks.leaseDirectory(identity)
+		if boundDirectory.store != nil {
+			if memory != boundDirectory.store || !existed || !existing.IsDir || existing.FileID != boundDirectory.id {
+				return nt_status.NT_STATUS_INVALID_PARAMETER
+			}
+			// A direct backend mutation between the check and open must
+			// not turn this reuse of a directory key into a file overwrite.
+			flags.Directory, flags.Create = true, false
+		} else if active && directoryLeasing && lease.v2 && (flags.Directory || existing.IsDir) {
+			return nt_status.NT_STATUS_INVALID_PARAMETER
+		}
+	}
 	if c.server.openFiles.hasPendingEntry(scope, spelling, entry, true) {
 		return nt_status.NT_STATUS_DELETE_PENDING
 	}
@@ -181,9 +219,20 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	if !c.server.shareModes.acquire(open) {
 		return nt_status.NT_STATUS_SHARING_VIOLATION
 	}
-	_, statErr := share.FS.Stat(path)
-	existed := statErr == nil
-	file, err := share.FS.Open(path, flags)
+	if directoryLeasing && offered && lease.v2 && lease.LeaseFlags&createcontext.SMB2_LEASE_FLAG_PARENT_LEASE_KEY_SET != 0 &&
+		lease.ParentLeaseKey != ([16]byte{}) {
+		parent := ""
+		if slash := strings.LastIndexByte(path, '/'); slash >= 0 {
+			parent = path[:slash]
+		}
+		if dir, err := memory.Stat(parent); err == nil && dir.IsDir {
+			open.leaseStore = memory.ForDirectoryLease(smb1.DirectoryLeaseOwner{
+				Scope: &c.server.directoryLeaseScope, ClientGUID: c.clientGUID,
+				Key: lease.ParentLeaseKey, DirectoryID: dir.FileID,
+			})
+		}
+	}
+	file, err := open.fs().Open(path, flags)
 	if err != nil {
 		c.server.shareModes.release(open)
 		return smb1.StatusForFSError(err)
@@ -193,6 +242,11 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		file.Close()
 		c.server.shareModes.release(open)
 		return smb1.StatusForFSError(err)
+	}
+	if boundDirectory.store != nil && attr.FileID != boundDirectory.id {
+		file.Close()
+		c.server.shareModes.release(open)
+		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	// A file carrying the read-only attribute cannot be opened delete-on-close,
 	// [MS-FSA] section 2.1.5.1.2.1.
@@ -212,13 +266,15 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 
 	open.id, open.persistent = c.newFileID()
 	open.file, open.isDir = file, attr.IsDir
+	if attr.IsDir && directoryLeasing {
+		open.directoryLease = directoryLeaseFile{store: memory, id: attr.FileID}
+	}
 	c.server.byteLocks.addOpen(open, attr)
 	c.opens[open.id] = open
 	c.server.openFiles.add(open, spelling, entry)
 	r.fileID = open.fileID()
 
 	answer := commands.NewCreateResponse()
-	requestContexts, _ := createcontext.Parse(req.CreateContexts)
 	writeOpen := flags.Write || flags.Truncate || deleteOnClose
 	oplock, responseContexts := c.server.oplocks.grant(c, open, req.RequestedOplockLevel, requestContexts, resp, writeOpen)
 	answer.OplockLevel = oplock
@@ -472,9 +528,9 @@ func (c *Connection) deleteClosedPath(open *Open, path string) error {
 	}
 	var err error
 	if open.isDir {
-		err = share.FS.Rmdir(path)
+		err = open.fs().Rmdir(path)
 	} else {
-		err = share.FS.Remove(path)
+		err = open.fs().Remove(path)
 	}
 	if err == nil && open.byteLocks.key.share != nil {
 		c.server.byteLocks.removePath(open.byteLocks)

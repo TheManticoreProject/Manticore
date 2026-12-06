@@ -62,6 +62,10 @@ type Config struct {
 	// cannot encrypt.
 	RequireEncryption bool
 
+	// EnableDirectoryLeasing permits SMB 3.x directory read caching on
+	// MemoryFileSystem shares, whose mutations can break leases synchronously.
+	EnableDirectoryLeasing bool
+
 	// MaxReadSize and MaxWriteSize bound a single READ or WRITE. Zero selects
 	// DefaultMaxIOSize.
 	MaxReadSize  uint32
@@ -178,13 +182,15 @@ type Server struct {
 	// overlaps two previously independent roots.
 	nativePaths Share
 
-	mutex     sync.RWMutex
-	handlers  []Handler
-	shares    map[string]*registeredShare
-	pipes     smb1.PipeHandler
-	listeners []transport.Listener
-	conns     map[*Connection]struct{}
-	closed    bool
+	mutex                 sync.RWMutex
+	handlers              []Handler
+	shares                map[string]*registeredShare
+	pipes                 smb1.PipeHandler
+	listeners             []transport.Listener
+	conns                 map[*Connection]struct{}
+	closed                bool
+	directoryInvalidators map[*smb1.MemoryFileSystem]func()
+	directoryLeaseScope   smb1.DirectoryLeaseScope
 
 	// slots holds one token per connection served when MaxConnections is positive.
 	slots chan struct{}
@@ -329,6 +335,17 @@ func (s *Server) AddShare(share *Share) error {
 			registered.pathScope, registered.nativeRoot = &s.nativePaths, native
 		}
 	}
+	if memory, ok := share.FS.(*smb1.MemoryFileSystem); ok && s.config.EnableDirectoryLeasing && !s.closed {
+		if s.directoryInvalidators == nil {
+			s.directoryInvalidators = make(map[*smb1.MemoryFileSystem]func())
+		}
+		s.directoryInvalidators[memory] = memory.RegisterDirectoryInvalidation(func(fileID uint64, owner smb1.DirectoryLeaseOwner) {
+			if owner.Scope != &s.directoryLeaseScope {
+				owner = smb1.DirectoryLeaseOwner{}
+			}
+			s.oplocks.breakDirectory(directoryLeaseFile{store: memory, id: fileID}, owner)
+		})
+	}
 	s.shares[key] = registered
 	return nil
 }
@@ -338,6 +355,12 @@ func (s *Server) share(name string) *registeredShare {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
 	return s.shares[strings.ToUpper(name)]
+}
+
+func (s *Server) hasDirectoryLeasing() bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	return len(s.directoryInvalidators) != 0
 }
 
 // ListenAndServe serves Direct TCP on addr (port 445 when omitted).
@@ -435,6 +458,8 @@ func (s *Server) Close() error {
 	s.closed = true
 	listeners := s.listeners
 	s.listeners = nil
+	directoryInvalidators := s.directoryInvalidators
+	s.directoryInvalidators = nil
 	for conn := range s.conns {
 		conn.transport.Close()
 	}
@@ -447,6 +472,9 @@ func (s *Server) Close() error {
 		}
 	}
 	s.wg.Wait()
+	for _, stop := range directoryInvalidators {
+		stop()
+	}
 	return firstErr
 }
 

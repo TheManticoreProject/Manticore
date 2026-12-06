@@ -48,6 +48,8 @@ type MemoryFileSystem struct {
 	// order is always this lock then the registry's, and there is no inversion to
 	// deadlock on.
 	watches watchRegistry
+
+	directoryInvalidators map[*directoryInvalidator]struct{}
 }
 
 // memoryEntry is one file or directory.
@@ -163,7 +165,7 @@ func (fs *MemoryFileSystem) AddFile(path string, contents []byte) error {
 	// that adds a file to a share a client is already watching has changed the
 	// share, and a watch that heard about a create through Open but not through
 	// here would be reporting on how the file arrived rather than on the file.
-	fs.watches.publish(resolved, changeAdded)
+	fs.publishChange(resolved, changeAdded, DirectoryLeaseOwner{})
 	return nil
 }
 
@@ -226,7 +228,7 @@ func (fs *MemoryFileSystem) makeDirectory(path string) error {
 		fileID: fs.allocateFileID(), name: name, isDir: true, links: 1,
 		created: now, accessed: now, modified: now, changed: now,
 	}
-	fs.watches.publish(path, changeAdded)
+	fs.publishChange(path, changeAdded, DirectoryLeaseOwner{})
 	return nil
 }
 
@@ -257,6 +259,10 @@ func (fs *MemoryFileSystem) entryAttr(e *memoryEntry) FileAttr {
 
 // Open opens or creates a file.
 func (fs *MemoryFileSystem) Open(path string, flags OpenFlags) (File, error) {
+	return fs.open(path, flags, DirectoryLeaseOwner{})
+}
+
+func (fs *MemoryFileSystem) open(path string, flags OpenFlags, owner DirectoryLeaseOwner) (File, error) {
 	fs.mutex.Lock()
 	defer fs.mutex.Unlock()
 
@@ -287,8 +293,9 @@ func (fs *MemoryFileSystem) Open(path string, flags OpenFlags) (File, error) {
 			fs.used -= int64(len(entry.data))
 			entry.data = nil
 			entry.modified = time.Now().UTC()
+			fs.invalidateDirectoryListings(path, entry, owner)
 		}
-		return &memoryFile{fs: fs, path: path, held: entry}, nil
+		return &memoryFile{fs: fs, path: path, held: entry, owner: owner}, nil
 	}
 
 	// Creating: published below, once the entry is in place.
@@ -311,8 +318,8 @@ func (fs *MemoryFileSystem) Open(path string, flags OpenFlags) (File, error) {
 		created: now, accessed: now, modified: now, changed: now,
 	}
 	fs.entries[path] = created
-	fs.watches.publish(path, changeAdded)
-	return &memoryFile{fs: fs, path: path, held: created}, nil
+	fs.publishChange(path, changeAdded, owner)
+	return &memoryFile{fs: fs, path: path, held: created, owner: owner}, nil
 }
 
 // Link gives an existing entry a second name.
@@ -357,6 +364,7 @@ func (fs *MemoryFileSystem) Link(existing, target string) error {
 
 	fs.entries[target] = entry
 	entry.links++
+	fs.invalidateDirectoryListings(target, nil, DirectoryLeaseOwner{})
 	return nil
 }
 
@@ -374,6 +382,10 @@ func (fs *MemoryFileSystem) Stat(path string) (FileAttr, error) {
 
 // SetAttr applies the selected fields.
 func (fs *MemoryFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) error {
+	return fs.setAttr(path, attr, mask, DirectoryLeaseOwner{})
+}
+
+func (fs *MemoryFileSystem) setAttr(path string, attr FileAttr, mask AttrMask, owner DirectoryLeaseOwner) error {
 	fs.mutex.Lock()
 	defer fs.mutex.Unlock()
 
@@ -408,7 +420,7 @@ func (fs *MemoryFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) e
 	if mask.Changed {
 		entry.changed = attr.Changed
 	}
-	fs.watches.publish(path, changeModified)
+	fs.publishChange(path, changeModified, owner)
 	return nil
 }
 
@@ -465,6 +477,10 @@ func (fs *MemoryFileSystem) resize(entry *memoryEntry, size int64) error {
 
 // Remove deletes a file.
 func (fs *MemoryFileSystem) Remove(path string) error {
+	return fs.remove(path, DirectoryLeaseOwner{})
+}
+
+func (fs *MemoryFileSystem) remove(path string, owner DirectoryLeaseOwner) error {
 	fs.mutex.Lock()
 	defer fs.mutex.Unlock()
 
@@ -479,12 +495,16 @@ func (fs *MemoryFileSystem) Remove(path string) error {
 		return ErrCannotDelete
 	}
 	fs.dropName(path)
-	fs.watches.publish(path, changeRemoved)
+	fs.publishChange(path, changeRemoved, owner)
 	return nil
 }
 
 // Rename moves a file or directory, and everything beneath a directory with it.
 func (fs *MemoryFileSystem) Rename(oldPath, newPath string, replace bool) error {
+	return fs.rename(oldPath, newPath, replace, DirectoryLeaseOwner{})
+}
+
+func (fs *MemoryFileSystem) rename(oldPath, newPath string, replace bool, owner DirectoryLeaseOwner) error {
 	fs.mutex.Lock()
 	defer fs.mutex.Unlock()
 
@@ -535,12 +555,15 @@ func (fs *MemoryFileSystem) Rename(oldPath, newPath string, replace bool) error 
 
 	// A rename is two notifications, and the pair is what tells a client the
 	// entry moved rather than that one vanished and an unrelated one appeared.
-	fs.watches.publish(oldPath, uint32(filesystem.FileActionRenamedOldName))
-	fs.watches.publish(newPath, uint32(filesystem.FileActionRenamedNewName))
+	fs.publishChange(oldPath, uint32(filesystem.FileActionRenamedOldName), owner)
+	// The invalidator checks the original directory ID. A different
+	// destination directory never inherits the source parent's lease key.
+	fs.publishChange(newPath, uint32(filesystem.FileActionRenamedNewName), owner)
 
 	if !entry.isDir {
 		return nil
 	}
+	fs.invalidateDirectory(entry.fileID, DirectoryLeaseOwner{})
 	prefix := oldPath + "/"
 	moved := map[string]*memoryEntry{}
 	for path, held := range fs.entries {
@@ -555,6 +578,9 @@ func (fs *MemoryFileSystem) Rename(oldPath, newPath string, replace bool) error 
 	}
 	for path, held := range moved {
 		fs.entries[path] = held
+		if held.isDir {
+			fs.invalidateDirectory(held.fileID, DirectoryLeaseOwner{})
+		}
 	}
 	return nil
 }
@@ -582,6 +608,10 @@ func (fs *MemoryFileSystem) Mkdir(path string) error {
 
 // Rmdir removes an empty directory.
 func (fs *MemoryFileSystem) Rmdir(path string) error {
+	return fs.rmdir(path, DirectoryLeaseOwner{})
+}
+
+func (fs *MemoryFileSystem) rmdir(path string, owner DirectoryLeaseOwner) error {
 	fs.mutex.Lock()
 	defer fs.mutex.Unlock()
 
@@ -604,7 +634,8 @@ func (fs *MemoryFileSystem) Rmdir(path string) error {
 	}
 	delete(fs.entries, path)
 	entry.links--
-	fs.watches.publish(path, changeRemoved)
+	fs.publishChange(path, changeRemoved, owner)
+	fs.invalidateDirectory(entry.fileID, DirectoryLeaseOwner{})
 	return nil
 }
 
@@ -665,8 +696,9 @@ func (fs *MemoryFileSystem) VolumeInfo() (VolumeInfo, error) {
 // name it was opened with. Once the entry has lost its last name it fails, so
 // nothing is written to data the volume no longer counts.
 type memoryFile struct {
-	fs   *MemoryFileSystem
-	held *memoryEntry
+	fs    *MemoryFileSystem
+	held  *memoryEntry
+	owner DirectoryLeaseOwner
 
 	// path is a name of the entry, last seen when the handle published a
 	// change. It is only read and updated under the file system's write lock.
@@ -792,7 +824,7 @@ func (f *memoryFile) WriteAt(p []byte, off int64) (int, error) {
 	}
 	written := copy(entry.data[off:], p)
 	entry.modified = time.Now().UTC()
-	f.fs.watches.publish(f.currentPath(), changeModified)
+	f.fs.publishChange(f.currentPath(), changeModified, f.owner)
 	return written, nil
 }
 
@@ -810,7 +842,11 @@ func (f *memoryFile) Truncate(size int64) error {
 	if entry.readOnly {
 		return ErrReadOnly
 	}
-	return f.fs.resize(entry, size)
+	if err := f.fs.resize(entry, size); err != nil {
+		return err
+	}
+	f.fs.invalidateDirectoryListings(f.currentPath(), entry, f.owner)
+	return nil
 }
 
 // Sync is a no-op: there is nothing behind memory to commit to.
