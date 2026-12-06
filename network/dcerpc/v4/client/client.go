@@ -288,11 +288,14 @@ func (c *Client) awaitResponse(seq uint32, reqFrags []pdu.PDU) ([]byte, error) {
 				return reasm.assemble(), nil
 			}
 			continue
-		case pdu.PacketTypeFault:
-			status, _ := pdu.UnmarshalStatusBody(p.Body)
-			return nil, &FaultError{Status: status}
-		case pdu.PacketTypeReject:
-			status, _ := pdu.UnmarshalStatusBody(p.Body)
+		case pdu.PacketTypeFault, pdu.PacketTypeReject:
+			status, err := pdu.UnmarshalStatusBody(p.Body)
+			if err != nil {
+				return nil, fmt.Errorf("dcerpc(cl): invalid %s PDU: %w", p.Header.PacketType, err)
+			}
+			if p.Header.PacketType == pdu.PacketTypeFault {
+				return nil, &FaultError{Status: status}
+			}
 			return nil, &RejectError{Status: status}
 		default:
 			// ping/ack/cancel/cancel_ack are not expected inbound on the client; ignore.

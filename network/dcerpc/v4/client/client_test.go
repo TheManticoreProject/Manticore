@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -381,5 +382,21 @@ func TestSequenceNumberIncrementsPerCall(t *testing.T) {
 	last := conn.sent[len(conn.sent)-1]
 	if seq := decodeSent(t, last).Header.SequenceNumber; seq != 1 {
 		t.Errorf("second call seq = %d, want 1", seq)
+	}
+}
+
+func TestCallReportsTruncatedStatusBody(t *testing.T) {
+	for _, pt := range []pdu.PacketType{pdu.PacketTypeFault, pdu.PacketTypeReject} {
+		t.Run(pt.String(), func(t *testing.T) {
+			conn := &scriptedConn{events: []recvEvent{
+				{data: serverPDU(t, pt, 0, 0, 0, []byte{1, 2, 3})},
+			}}
+			_, err := newTestClient(conn).Call(CallRequest{Idempotent: true})
+			var fault *FaultError
+			var reject *RejectError
+			if err == nil || errors.As(err, &fault) || errors.As(err, &reject) || !strings.Contains(err.Error(), "body truncated") {
+				t.Fatalf("Call error = %v, want a truncated-body error", err)
+			}
+		})
 	}
 }
