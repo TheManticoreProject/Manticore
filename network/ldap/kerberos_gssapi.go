@@ -35,10 +35,11 @@ const saslClientMaxRecv = 0x00A00000
 // an AP-REQ (with mutual auth), the AP-REP, then the security-layer negotiation,
 // after which it can sign and/or seal subsequent LDAP PDUs.
 type nativeGSSAPIClient struct {
-	kc    *kerberos.KerberosClient
-	realm string
-	user  string
-	ctx   *gssapi.SecContext
+	kc             *kerberos.KerberosClient
+	borrowedClient bool
+	realm          string
+	user           string
+	ctx            *gssapi.SecContext
 
 	// desiredLayer is the SASL security layer the client wants to negotiate
 	// (defaults to no security layer, preserving auth-only behaviour).
@@ -52,6 +53,21 @@ type nativeGSSAPIClient struct {
 	// the session can install the matching security layer on the connection.
 	negotiatedLayer byte
 	serverMaxSend   int
+}
+
+func (s *Session) newKerberosSASLClient() (*nativeGSSAPIClient, error) {
+	if kc := s.kerberosClient; kc != nil {
+		if !kc.HasTGT() {
+			if err := kc.GetTGT(); err != nil {
+				return nil, fmt.Errorf("ldap gssapi: GetTGT: %w", err)
+			}
+		}
+		return &nativeGSSAPIClient{kc: kc, borrowedClient: true, realm: kc.Realm(), user: kc.Username()}, nil
+	}
+	if s.credentials == nil {
+		return nil, fmt.Errorf("ldap gssapi: no credentials or Kerberos client configured")
+	}
+	return newNativeGSSAPIClient(s.host, s.credentials.GetDomain(), s.credentials)
 }
 
 // newNativeGSSAPIClient builds a GSSAPI client and acquires a TGT for the given
@@ -277,10 +293,12 @@ func bindKerberos(conn *ldap.Conn, transport *saslConn, client kerberosSASLClien
 	return nil
 }
 
-// DeleteSecContext releases the TGT key material held by the client. The
-// per-message security context (service-ticket / acceptor-subkey material) is
-// retained so an established SASL security layer keeps working after the bind.
+// DeleteSecContext releases the TGT key material when LDAP owns the Kerberos
+// client. The per-message context stays available to an established SASL layer
+// when go-ldap calls this after the bind.
 func (g *nativeGSSAPIClient) DeleteSecContext() error {
-	g.kc.Destroy()
+	if !g.borrowedClient {
+		g.kc.Destroy()
+	}
 	return nil
 }
