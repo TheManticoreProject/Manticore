@@ -102,6 +102,10 @@ func TestCreateMaximalAccessContextReadOnlyPolicies(t *testing.T) {
 			}
 			fs.SetReadOnly(backendReadOnly)
 			c := startMaximalAccessShare(t, fs, !backendReadOnly)
+			tree := c.Connection.TreeConnectTable[c.Session.TreeId]
+			if tree.MaximalAccess != 0x001200a9 {
+				t.Fatalf("read-only TREE_CONNECT access = %#08x, want 0x001200a9", tree.MaximalAccess)
+			}
 			_, contexts := createMaxAccessFile(t, c, commands.SMB2_OPLOCK_LEVEL_NONE,
 				createcontext.CreateContext{Name: createcontext.NameQueryMaximalAccess})
 			assertMaxAccess(t, contexts, nt_status.NT_STATUS_SUCCESS, 0x001200a9)
