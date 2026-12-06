@@ -375,18 +375,12 @@ func encodeNativeString(value string, useUnicode bool) []types.UCHAR {
 	return append([]types.UCHAR(value), 0x00)
 }
 
-// targetInfo composes the AV_PAIR list advertised in the CHALLENGE.
-//
-// No MsvAvTimestamp is included. Supplying one obliges the client to carry a MIC
-// over the whole exchange; the acceptor can verify one, but requiring it costs
-// interoperability with clients that handle it poorly and gains nothing that
-// signing does not already give.
+// targetInfo composes the AV_PAIR list advertised in the local CHALLENGE.
 func (s *Server) targetInfo() ([]byte, error) {
-	return targetinfo.BuildServerTargetInfo(
+	return targetinfo.BuildCurrentServerTargetInfo(
 		s.config.ServerName,
 		s.config.DomainName,
 		s.config.DNSComputerName,
 		s.config.DNSDomainName,
-		nil,
 	)
 }
