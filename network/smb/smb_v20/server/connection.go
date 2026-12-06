@@ -53,11 +53,14 @@ type Connection struct {
 	signingAlgorithm   int
 	preauthHash        []byte
 
-	credits    creditWindow
-	sessions   map[uint64]*Session
-	opens      map[uint64]*Open
-	locksHeld  int // owned by the connection's serving goroutine
-	nextTreeID uint32
+	credits            creditWindow
+	sessions           map[uint64]*Session
+	pendingBindings    map[uint64]*pendingChannelBinding
+	channelSigningKeys map[uint64][]byte
+	opens              map[uint64]*Open
+	locksHeld          int // owned by the connection's serving goroutine
+	channelBudget      channelBudget
+	nextTreeID         uint32
 	// notifies are the CHANGE_NOTIFY requests still pending, by AsyncId.
 	notifies     map[uint64]*pendingNotify
 	pendingLocks map[uint64]*pendingByteRangeLock
@@ -71,16 +74,18 @@ type Connection struct {
 
 func newConnection(s *Server, t transport.Transport, remote net.Addr) *Connection {
 	return &Connection{
-		server:           s,
-		transport:        t,
-		remote:           remote,
-		signingAlgorithm: -1,
-		credits:          newCreditWindow(),
-		sessions:         make(map[uint64]*Session),
-		opens:            make(map[uint64]*Open),
-		notifies:         make(map[uint64]*pendingNotify),
-		pendingLocks:     make(map[uint64]*pendingByteRangeLock),
-		done:             make(chan struct{}),
+		server:             s,
+		transport:          t,
+		remote:             remote,
+		signingAlgorithm:   -1,
+		credits:            newCreditWindow(),
+		sessions:           make(map[uint64]*Session),
+		pendingBindings:    make(map[uint64]*pendingChannelBinding),
+		channelSigningKeys: make(map[uint64][]byte),
+		opens:              make(map[uint64]*Open),
+		notifies:           make(map[uint64]*pendingNotify),
+		pendingLocks:       make(map[uint64]*pendingByteRangeLock),
+		done:               make(chan struct{}),
 	}
 }
 
@@ -108,6 +113,8 @@ type response struct {
 	asyncID uint64
 	// sign signs the response with session's key, when it has one.
 	sign bool
+	// signingKey snapshots an alternate channel's key for asynchronous sends.
+	signingKey []byte
 	// onSent receives the response bytes after they are sent.
 	onSent func(wire []byte)
 }
@@ -120,6 +127,13 @@ func (c *Connection) serve() {
 			logger.Errorf("SMB2 server: panic while serving %s: %v", c.remote, r)
 		}
 		close(c.done)
+		if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_MULTI_CHANNEL) {
+			// Wake any pending send on this channel before removing it
+			// from sessions whose other channels may still be in use.
+			c.transport.Close()
+			c.release()
+			return
+		}
 		c.release()
 		c.transport.Close()
 	}()
@@ -147,7 +161,7 @@ func (c *Connection) readTimeout() time.Duration {
 	switch {
 	case !c.hasEstablishedSession():
 		limit = config.HandshakeTimeout
-	case len(c.opens) == 0:
+	case c.openCount() == 0:
 		limit = config.IdleTimeout
 	}
 	if limit <= 0 || config.Timeout > 0 && config.Timeout < limit {
@@ -160,7 +174,7 @@ func (c *Connection) readTimeout() time.Duration {
 // completed authentication.
 func (c *Connection) hasEstablishedSession() bool {
 	for _, session := range c.sessions {
-		if session.established {
+		if session.established && (session.shared == nil || !session.shared.closed.Load()) {
 			return true
 		}
 	}
@@ -169,8 +183,23 @@ func (c *Connection) hasEstablishedSession() bool {
 
 // release closes everything the connection still holds.
 func (c *Connection) release() {
+	for _, pending := range c.notifies {
+		if pending.session != nil && pending.session.shared != nil {
+			pending.finish(nt_status.NT_STATUS_NOTIFY_CLEANUP, nil)
+		}
+	}
+	for _, pending := range c.pendingLocks {
+		if pending.session != nil && pending.session.shared != nil {
+			c.cancelByteRangeLock(pending, nt_status.NT_STATUS_CANCELLED)
+		}
+	}
 	for _, open := range c.opens {
 		c.closeOpen(open)
+	}
+	for _, session := range c.sessions {
+		if session.shared != nil {
+			c.removeChannel(session)
+		}
 	}
 }
 
@@ -346,6 +375,10 @@ func (c *Connection) process(r, previous *request, previousStatus nt_status.NT_S
 		h.TreeId = previous.header.TreeId
 		r.fileID = previous.fileID
 	}
+	if session := c.sessions[h.SessionId]; session != nil && session.shared != nil {
+		session.shared.mutex.Lock()
+		defer session.shared.mutex.Unlock()
+	}
 
 	resp := &response{header: h}
 	var status nt_status.NT_STATUS
@@ -372,6 +405,9 @@ func (c *Connection) process(r, previous *request, previousStatus nt_status.NT_S
 	}
 	if resp.session == nil {
 		resp.session = r.session
+	}
+	if resp.signingKey == nil {
+		resp.signingKey = c.signingKey(resp.session)
 	}
 	resp.sign = resp.sign || h.Flags.IsSigned() || (r.session != nil && r.session.signingRequired)
 	if h.Command == codes.SMB2_LOCK && status == nt_status.NT_STATUS_PENDING {
@@ -440,16 +476,19 @@ func (c *Connection) authorizeSession(r *request) nt_status.NT_STATUS {
 		return nt_status.NT_STATUS_USER_SESSION_DELETED
 	}
 	r.session = session
+	if session.shared != nil && session.shared.closed.Load() {
+		return nt_status.NT_STATUS_USER_SESSION_DELETED
+	}
 
 	if session.encryptData && !r.encrypted {
 		return nt_status.NT_STATUS_ACCESS_DENIED
 	}
-	if !r.encrypted && session.signingKey != nil {
+	if key := c.signingKey(session); !r.encrypted && key != nil {
 		if h.Flags.IsSigned() {
-			if !security.Verify(c.dialect, c.signingAlgorithm, session.signingKey, r.raw) {
+			if !security.Verify(c.dialect, c.signingAlgorithm, key, r.raw) {
 				return nt_status.NT_STATUS_ACCESS_DENIED
 			}
-		} else if session.signingRequired {
+		} else if session.signingRequired || c.channelSigningKeys[session.id] != nil {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
 	}
@@ -558,8 +597,8 @@ func (c *Connection) sendResponseFrame(responses []*response, bodies [][]byte, s
 		copy(segment, hdr)
 		copy(segment[header.SMB2_HEADER_SIZE:], body)
 
-		if encryptedBy == nil && resp.sign && resp.session != nil && resp.session.signingKey != nil {
-			security.Sign(c.dialect, c.signingAlgorithm, resp.session.signingKey, segment)
+		if encryptedBy == nil && resp.sign && resp.signingKey != nil {
+			security.Sign(c.dialect, c.signingAlgorithm, resp.signingKey, segment)
 		}
 		segments[i] = segment
 		offset += length

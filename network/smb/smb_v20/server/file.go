@@ -35,8 +35,8 @@ const (
 
 // Open is a handle on a file or directory.
 type Open struct {
-	// id is the Volatile half of the FileId on the wire, and the key in
-	// c.opens. persistent is the Persistent half, an independent random value:
+	// id is the Volatile half of the FileId on the wire and the key in the
+	// open table. persistent is the Persistent half, an independent random value:
 	// Windows returns two unrelated numbers here, so equal halves counting from
 	// one per connection (which is what a plain counter gives) is a fingerprint.
 	id             uint64
@@ -111,7 +111,7 @@ func (c *Connection) lookupOpen(r *request, id types.SMB2_FILEID) *Open {
 	if id == relatedFileID {
 		id = r.fileID
 	}
-	open := c.opens[id.Volatile]
+	open := c.opensFor(r.session)[id.Volatile]
 	if open == nil || open.tree != r.tree || open.session != r.session || id.Persistent != open.persistent {
 		return nil
 	}
@@ -140,9 +140,15 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		// IPC$: the name is a named pipe.
 		return c.createPipe(r, resp, req)
 	}
-	if len(c.opens) >= c.server.config.MaxOpensPerConnection {
+	if !c.adjustOpenCount(r.session, 1) {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 	}
+	published := false
+	defer func() {
+		if !published {
+			c.adjustOpenCount(r.session, -1)
+		}
+	}()
 	path, err := smb1.ResolvePath(req.Name)
 	if err != nil {
 		return nt_status.NT_STATUS_OBJECT_NAME_INVALID
@@ -264,13 +270,14 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		}
 	}
 
-	open.id, open.persistent = c.newFileID()
+	open.id, open.persistent = c.newFileID(r.session)
 	open.file, open.isDir = file, attr.IsDir
 	if attr.IsDir && directoryLeasing {
 		open.directoryLease = directoryLeaseFile{store: memory, id: attr.FileID}
 	}
 	c.server.byteLocks.addOpen(open, attr)
-	c.opens[open.id] = open
+	c.addOpen(open)
+	published = true
 	c.server.openFiles.add(open, spelling, entry)
 	r.fileID = open.fileID()
 
@@ -357,18 +364,18 @@ func (o *Open) fileID() types.SMB2_FILEID {
 }
 
 // newFileID mints the two halves of a FileId for a new open: a Volatile value
-// unique among this connection's live handles (it keys c.opens) and a Persistent
+// unique among the live handles in the chosen open table, and a Persistent
 // value unrelated to it. Both are random and non-zero, so a capture shows two
 // independent numbers the way Windows does, not a counter whose halves are equal
 // and start at one. The relatedFileID sentinel (all ones) is avoided so a real
 // handle can never be mistaken for the "same as the previous request" marker.
-func (c *Connection) newFileID() (volatile, persistent uint64) {
+func (c *Connection) newFileID(session *Session) (volatile, persistent uint64) {
 	for {
 		volatile = randomFileIDHalf()
 		if volatile == relatedFileID.Volatile {
 			continue
 		}
-		if _, taken := c.opens[volatile]; !taken {
+		if _, taken := c.opensFor(session)[volatile]; !taken {
 			break
 		}
 	}
@@ -424,7 +431,8 @@ func (c *Connection) close(r *request, resp *response) nt_status.NT_STATUS {
 
 // closeOpen releases a handle, applying a pending delete.
 func (c *Connection) closeOpen(open *Open) error {
-	delete(c.opens, open.id)
+	delete(c.opensFor(open.session), open.id)
+	c.adjustOpenCount(open.session, -1)
 	if open.pipe != nil {
 		return open.pipe.session.Close()
 	}

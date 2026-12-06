@@ -131,9 +131,15 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 	if c.server.pipes == nil {
 		return nt_status.NT_STATUS_OBJECT_NAME_NOT_FOUND
 	}
-	if len(c.opens) >= c.server.config.MaxOpensPerConnection {
+	if !c.adjustOpenCount(r.session, 1) {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 	}
+	published := false
+	defer func() {
+		if !published {
+			c.adjustOpenCount(r.session, -1)
+		}
+	}()
 	name := strings.Trim(strings.ReplaceAll(req.Name, "/", `\`), `\`)
 	if upper := strings.ToUpper(name); strings.HasPrefix(upper, `PIPE\`) {
 		name = name[len(`PIPE\`):]
@@ -159,8 +165,9 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 		access: req.DesiredAccess, shareAccess: req.ShareAccess,
 		pipe: &pipeOpen{name: name, session: session},
 	}
-	open.id, open.persistent = c.newFileID()
-	c.opens[open.id] = open
+	open.id, open.persistent = c.newFileID(r.session)
+	c.addOpen(open)
+	published = true
 	r.fileID = open.fileID()
 
 	answer := commands.NewCreateResponse()

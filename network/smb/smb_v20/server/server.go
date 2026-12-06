@@ -70,6 +70,10 @@ type Config struct {
 	// the signed SMB 3.x network interface query. An empty list disables it.
 	NetworkInterfaces []NetworkInterface
 
+	// EnableMultiChannel accepts alternate SMB 3.x connections for an
+	// authenticated session. NetworkInterfaces must describe its endpoints.
+	EnableMultiChannel bool
+
 	// MaxReadSize and MaxWriteSize bound a single READ or WRITE. Zero selects
 	// DefaultMaxIOSize.
 	MaxReadSize  uint32
@@ -196,6 +200,8 @@ type Server struct {
 	closed                bool
 	directoryInvalidators map[*smb1.MemoryFileSystem]func()
 	directoryLeaseScope   smb1.DirectoryLeaseScope
+	multichannelSessions  map[uint64]*Session
+	channelBudgetMutex    sync.Mutex
 
 	// slots holds one token per connection served when MaxConnections is positive.
 	slots chan struct{}
@@ -273,6 +279,9 @@ func NewServer(config Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if config.EnableMultiChannel && len(interfaceInfo) == 0 {
+		return nil, fmt.Errorf("SMB multichannel requires network interfaces")
+	}
 	s := &Server{
 		config:               config,
 		networkInterfaceInfo: interfaceInfo,
@@ -282,6 +291,7 @@ func NewServer(config Config) (*Server, error) {
 		openFiles:            newOpenRegistry(),
 		shares:               make(map[string]*registeredShare),
 		conns:                make(map[*Connection]struct{}),
+		multichannelSessions: make(map[uint64]*Session),
 	}
 	if config.MaxConnections > 0 {
 		s.slots = make(chan struct{}, config.MaxConnections)
