@@ -21,7 +21,15 @@ const (
 type Tree struct {
 	id             uint32
 	Share          *Share
+	pathScope      *Share
 	restrictWrites bool
+}
+
+func (t *Tree) namespace() *Share {
+	if t.pathScope != nil {
+		return t.pathScope
+	}
+	return t.Share
 }
 
 func (s *Share) accessFor(session *Session) ShareAccess {
@@ -69,7 +77,7 @@ func (c *Connection) treeConnect(r *request, resp *response) nt_status.NT_STATUS
 		if access != ShareAccessReadOnly && access != ShareAccessReadWrite {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
-		tree.Share = share
+		tree.Share, tree.pathScope = share.Share, share.pathScope
 		tree.restrictWrites = access == ShareAccessReadOnly
 		answer.ShareType = commands.SMB2_SHARE_TYPE_DISK
 		answer.MaximalAccess = fileAllAccess

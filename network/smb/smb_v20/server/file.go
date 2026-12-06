@@ -148,9 +148,10 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 		session: r.session, tree: r.tree, path: path,
 		access: access, shareAccess: req.ShareAccess, deleteOnClose: deleteOnClose,
 	}
-	share.pathMutex.RLock()
-	defer share.pathMutex.RUnlock()
-	if c.server.openFiles.hasPendingPath(share, path, true) {
+	scope := r.tree.namespace()
+	scope.pathMutex.RLock()
+	defer scope.pathMutex.RUnlock()
+	if c.server.openFiles.hasPendingPath(scope, path, true) {
 		return nt_status.NT_STATUS_DELETE_PENDING
 	}
 	// Checked before the backend opens anything, so a refused open cannot truncate.
@@ -344,29 +345,29 @@ func (c *Connection) closeOpen(open *Open) error {
 	if open.pipe != nil {
 		return open.pipe.session.Close()
 	}
-	share := open.tree.Share
-	share.pathMutex.Lock()
+	scope := open.tree.namespace()
+	scope.pathMutex.Lock()
 	if !c.server.openFiles.hasPendingOpen(open) {
 		c.server.openFiles.close(open, false)
 		c.server.shareModes.release(open)
-		share.pathMutex.Unlock()
+		scope.pathMutex.Unlock()
 		c.releaseDiskOpen(open)
 		return nil
 	}
 	// Renames lock the server before the share. Keep that order for a close
 	// that may delete a name.
-	share.pathMutex.Unlock()
+	scope.pathMutex.Unlock()
 	c.server.renameDeleteMutex.Lock()
 	defer c.server.renameDeleteMutex.Unlock()
-	share.pathMutex.Lock()
-	defer share.pathMutex.Unlock()
+	scope.pathMutex.Lock()
+	defer scope.pathMutex.Unlock()
 	path := open.currentPath()
 	markDelete := open.deleteOnClose
 	if markDelete && open.isDir {
 		// MS-FSA 2.1.5.5 marks a directory only while it is empty.
 		// If listing is unavailable, the final Rmdir still checks emptiness
 		// and may succeed with permission to modify just the parent.
-		empty, err := directoryEmpty(share.FS, path)
+		empty, err := directoryEmpty(open.fs(), path)
 		markDelete = !errors.Is(err, smb1.ErrNotFound) && (err != nil || empty)
 	}
 	deleting := c.server.openFiles.close(open, markDelete)
