@@ -15,8 +15,8 @@ const (
 	// set for an SMB2 WRITE Request (48-byte fixed part + 1).
 	WriteRequestStructureSize = 49
 
-	// writeRequestFixedSize is the size, in bytes, of the fixed portion of the body.
-	writeRequestFixedSize = 48
+	// WriteRequestFixedSize is the number of bytes before the request data.
+	WriteRequestFixedSize = 48
 )
 
 // WriteRequest is the SMB2 WRITE Request body, sent by the client to write data
@@ -58,12 +58,12 @@ func NewWriteRequest() *WriteRequest {
 
 // Marshal serializes the WRITE Request body.
 func (c *WriteRequest) Marshal() ([]byte, error) {
-	buf := make([]byte, writeRequestFixedSize)
+	buf := make([]byte, WriteRequestFixedSize)
 	binary.LittleEndian.PutUint16(buf[0:2], WriteRequestStructureSize)
 
 	// Data begins immediately after the fixed part; offsets are header-relative.
 	if len(c.Data) > 0 {
-		binary.LittleEndian.PutUint16(buf[2:4], uint16(header.SMB2_HEADER_SIZE+writeRequestFixedSize))
+		binary.LittleEndian.PutUint16(buf[2:4], uint16(header.SMB2_HEADER_SIZE+WriteRequestFixedSize))
 	}
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(c.Data)))
 	binary.LittleEndian.PutUint64(buf[8:16], c.Offset)
@@ -79,7 +79,7 @@ func (c *WriteRequest) Marshal() ([]byte, error) {
 
 	variable := append([]byte{}, c.Data...)
 	if len(c.WriteChannelInfo) > 0 {
-		binary.LittleEndian.PutUint16(buf[40:42], uint16(header.SMB2_HEADER_SIZE+writeRequestFixedSize+len(variable)))
+		binary.LittleEndian.PutUint16(buf[40:42], uint16(header.SMB2_HEADER_SIZE+WriteRequestFixedSize+len(variable)))
 		binary.LittleEndian.PutUint16(buf[42:44], uint16(len(c.WriteChannelInfo)))
 		variable = append(variable, c.WriteChannelInfo...)
 	}
@@ -95,8 +95,8 @@ func (c *WriteRequest) Marshal() ([]byte, error) {
 
 // Unmarshal deserializes the WRITE Request body.
 func (c *WriteRequest) Unmarshal(data []byte) (int, error) {
-	if len(data) < writeRequestFixedSize {
-		return 0, fmt.Errorf("data too short to unmarshal SMB2 WRITE Request: have %d bytes, need at least %d", len(data), writeRequestFixedSize)
+	if len(data) < WriteRequestFixedSize {
+		return 0, fmt.Errorf("data too short to unmarshal SMB2 WRITE Request: have %d bytes, need at least %d", len(data), WriteRequestFixedSize)
 	}
 
 	c.StructureSize = binary.LittleEndian.Uint16(data[0:2])
@@ -112,10 +112,10 @@ func (c *WriteRequest) Unmarshal(data []byte) (int, error) {
 	channelInfoLength := int(binary.LittleEndian.Uint16(data[42:44]))
 	c.Flags = binary.LittleEndian.Uint32(data[44:48])
 
-	consumed := writeRequestFixedSize
+	consumed := WriteRequestFixedSize
 	if dataLength > 0 {
 		start := dataOffset - header.SMB2_HEADER_SIZE
-		if start < writeRequestFixedSize || dataLength > len(data)-start {
+		if start < WriteRequestFixedSize || dataLength > len(data)-start {
 			return 0, fmt.Errorf("SMB2 WRITE Request data out of bounds: offset %d length %d", dataOffset, dataLength)
 		}
 		c.Data = make([]byte, dataLength)
@@ -129,7 +129,7 @@ func (c *WriteRequest) Unmarshal(data []byte) (int, error) {
 
 	if channelInfoLength > 0 {
 		start := channelInfoOffset - header.SMB2_HEADER_SIZE
-		if start < writeRequestFixedSize || channelInfoLength > len(data)-start {
+		if start < WriteRequestFixedSize || channelInfoLength > len(data)-start {
 			return 0, fmt.Errorf("SMB2 WRITE Request channel info out of bounds: offset %d length %d", channelInfoOffset, channelInfoLength)
 		}
 		c.WriteChannelInfo = make([]byte, channelInfoLength)

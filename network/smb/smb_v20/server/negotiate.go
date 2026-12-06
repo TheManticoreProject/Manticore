@@ -166,7 +166,7 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	}
 
 	maxRead := c.negotiatedReadLimit()
-	maxWrite := c.negotiatedIOLimit(config.MaxWriteSize)
+	maxWrite := c.negotiatedWriteLimit()
 	c.maxTransactSize = max(maxRead, maxWrite)
 
 	resp := commands.NewNegotiateResponse()
@@ -183,22 +183,25 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	return resp
 }
 
-// negotiatedIOLimit applies the connection's single-credit ceiling.
-func (c *Connection) negotiatedIOLimit(configured uint32) uint32 {
-	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
-		return configured
-	}
-	return min(configured, 1<<16)
+func (c *Connection) negotiatedReadLimit() uint32 {
+	return c.negotiatedIOLimit(c.server.config.MaxReadSize, commands.ReadResponseFixedSize)
 }
 
-// negotiatedReadLimit keeps the advertised maximum usable for disk and pipe
-// READs even when clients use a negotiated encryption cipher.
-func (c *Connection) negotiatedReadLimit() uint32 {
-	limit := c.transportFrameLimit() - header.SMB2_HEADER_SIZE - commands.ReadResponseFixedSize
+func (c *Connection) negotiatedWriteLimit() uint32 {
+	return c.negotiatedIOLimit(c.server.config.MaxWriteSize, commands.WriteRequestFixedSize)
+}
+
+// negotiatedIOLimit combines the configuration, credit model, and transport
+// framing overhead so the advertised maximum fits in one message.
+func (c *Connection) negotiatedIOLimit(configured uint32, fixedSize int) uint32 {
+	limit := c.transportFrameLimit() - header.SMB2_HEADER_SIZE - fixedSize
 	if c.cipher != 0 {
 		limit -= security.TransformHeaderSize
 	}
-	return min(c.negotiatedIOLimit(c.server.config.MaxReadSize), uint32(limit))
+	if !c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
+		limit = min(limit, 1<<16)
+	}
+	return min(configured, uint32(limit))
 }
 
 // negotiateHint is the SPNEGO token listing the mechanisms the server accepts,

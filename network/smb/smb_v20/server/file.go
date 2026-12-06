@@ -442,7 +442,7 @@ func (c *Connection) write(r *request, resp *response) nt_status.NT_STATUS {
 	if open.isDir {
 		return nt_status.NT_STATUS_INVALID_DEVICE_REQUEST
 	}
-	if uint32(len(req.Data)) > c.negotiatedIOLimit(c.server.config.MaxWriteSize) ||
+	if uint32(len(req.Data)) > c.negotiatedWriteLimit() ||
 		req.Offset > uint64(math.MaxInt64)-uint64(len(req.Data)) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
