@@ -9,16 +9,11 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 	"github.com/TheManticoreProject/Manticore/windows/fileflags"
 	"github.com/TheManticoreProject/Manticore/windows/filesystem"
 	"github.com/TheManticoreProject/Manticore/windows/filesystem/infoclass"
-)
-
-// QUERY_INFO and SET_INFO InfoType values (MS-SMB2 2.2.37).
-const (
-	infoFile       = 0x01
-	infoFileSystem = 0x02
 )
 
 // Information classes served that windows/filesystem has no structure for.
@@ -32,10 +27,29 @@ const (
 // Unicode names, nothing this server does not implement.
 const volumeAttributes = 0x00000002 | 0x00000004
 
+// infoOpen checks the file ID before the request type. Unknown types fail
+// before any filesystem or named-pipe capability checks.
+func (c *Connection) infoOpen(r *request, id types.SMB2_FILEID, infoType uint8) (*Open, nt_status.NT_STATUS) {
+	open := c.lookupOpen(r, id)
+	if open == nil {
+		return nil, nt_status.NT_STATUS_FILE_CLOSED
+	}
+	switch infoType {
+	case commands.SMB2_0_INFO_FILE, commands.SMB2_0_INFO_FILESYSTEM, commands.SMB2_0_INFO_SECURITY, commands.SMB2_0_INFO_QUOTA:
+	default:
+		return nil, nt_status.NT_STATUS_INVALID_PARAMETER
+	}
+	if open.pipe != nil {
+		return nil, nt_status.NT_STATUS_INVALID_DEVICE_REQUEST
+	}
+	r.fileID = open.fileID()
+	return open, nt_status.NT_STATUS_SUCCESS
+}
+
 // queryInfo answers QUERY_INFO for the file and file-system classes.
 func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	req := r.command.(*commands.QueryInfoRequest)
-	open, status := c.openFor(r, req.FileId)
+	open, status := c.infoOpen(r, req.FileId, req.InfoType)
 	if !status.IsSuccess() {
 		return status
 	}
@@ -43,7 +57,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	var encoded []byte
 	variable := false
 	switch req.InfoType {
-	case infoFile:
+	case commands.SMB2_0_INFO_FILE:
 		var attr smb1.FileAttr
 		var err error
 		if open.isDir {
@@ -57,7 +71,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 			return smb1.StatusForFSError(err)
 		}
 		encoded, variable, status = encodeFileInfo(req.FileInfoClass, open, attr)
-	case infoFileSystem:
+	case commands.SMB2_0_INFO_FILESYSTEM:
 		volume, err := open.fs().VolumeInfo()
 		if err != nil {
 			return smb1.StatusForFSError(err)
@@ -215,11 +229,11 @@ func encodeVolumeInfo(class uint8, volume smb1.VolumeInfo) ([]byte, nt_status.NT
 // setInfo answers SET_INFO for the file classes that change a file.
 func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 	req := r.command.(*commands.SetInfoRequest)
-	open, status := c.openFor(r, req.FileId)
+	open, status := c.infoOpen(r, req.FileId, req.InfoType)
 	if !status.IsSuccess() {
 		return status
 	}
-	if req.InfoType != infoFile {
+	if req.InfoType != commands.SMB2_0_INFO_FILE {
 		return nt_status.NT_STATUS_NOT_SUPPORTED
 	}
 	if status := open.require(setInfoRights(req.FileInfoClass)); !status.IsSuccess() {

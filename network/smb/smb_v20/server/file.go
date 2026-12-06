@@ -69,14 +69,22 @@ func (o *Open) currentPath() string {
 	return o.path
 }
 
-// openFor resolves the FileId of a request to one of the tree's handles. A
+// lookupOpen resolves the FileId of a request to one of the tree's handles. A
 // related compounded request names the previous request's handle.
-func (c *Connection) openFor(r *request, id types.SMB2_FILEID) (*Open, nt_status.NT_STATUS) {
+func (c *Connection) lookupOpen(r *request, id types.SMB2_FILEID) *Open {
 	if id == relatedFileID {
 		id = r.fileID
 	}
 	open := c.opens[id.Volatile]
 	if open == nil || open.tree != r.tree || open.session != r.session || id.Persistent != open.persistent {
+		return nil
+	}
+	return open
+}
+
+func (c *Connection) openFor(r *request, id types.SMB2_FILEID) (*Open, nt_status.NT_STATUS) {
+	open := c.lookupOpen(r, id)
+	if open == nil {
 		return nil, nt_status.NT_STATUS_FILE_CLOSED
 	}
 	// A pipe has no file behind it, so only the commands that move messages
@@ -84,7 +92,7 @@ func (c *Connection) openFor(r *request, id types.SMB2_FILEID) (*Open, nt_status
 	if open.pipe != nil && !pipeCommands[r.header.Command] {
 		return nil, nt_status.NT_STATUS_INVALID_DEVICE_REQUEST
 	}
-	r.fileID = id
+	r.fileID = open.fileID()
 	return open, nt_status.NT_STATUS_SUCCESS
 }
 
