@@ -61,8 +61,9 @@ type byteRangeLocks struct {
 // All opens of one object share a fileByteRangeLocks. Its mutex serializes
 // grants with that file's I/O without holding the registry or any other file.
 type fileByteRangeLocks struct {
-	mutex sync.RWMutex
-	held  []heldByteRange
+	mutex   sync.RWMutex
+	held    []heldByteRange
+	pending []*pendingByteRangeLock
 
 	// Membership and renames are protected by the registry mutex.
 	key       byteRangeFile
@@ -146,7 +147,11 @@ func (f *fileByteRangeLocks) unlock(c *Connection, open *Open, elements []comman
 		c.locksHeld--
 	}
 	// A failure does not roll back preceding unlocks.
+	released := len(f.held) != len(ranges)
 	f.held = ranges
+	if released {
+		f.grantPending()
+	}
 	return status
 }
 
@@ -155,7 +160,11 @@ func (t *byteRangeLocks) closeOpen(c *Connection, open *Open) {
 	f.mutex.Lock()
 	before := len(f.held)
 	f.held = slices.DeleteFunc(f.held, func(current heldByteRange) bool { return current.owner == open })
-	c.locksHeld -= before - len(f.held)
+	released := before - len(f.held)
+	c.locksHeld -= released
+	if released != 0 {
+		f.grantPending()
+	}
 	f.mutex.Unlock()
 
 	t.mutex.Lock()
@@ -181,8 +190,7 @@ func (t *byteRangeLocks) renameOpen(open *Open, path string) {
 	t.files[f.key] = f
 }
 
-// lock answers immediate LOCK operations on a disk file. A single acquisition
-// without FAIL_IMMEDIATELY can succeed right away when the range is available.
+// lock answers LOCK operations on a disk file.
 func (c *Connection) lock(r *request, resp *response) nt_status.NT_STATUS {
 	req := r.command.(*commands.LockRequest)
 	open, status := c.openFor(r, req.FileId)
@@ -207,6 +215,14 @@ func (c *Connection) lock(r *request, resp *response) nt_status.NT_STATUS {
 			}
 		}
 		status = open.byteLocks.acquire(c, open, req.Locks)
+		if status == nt_status.NT_STATUS_LOCK_NOT_GRANTED && req.Locks[0].Flags&commands.SMB2_LOCKFLAG_FAIL_IMMEDIATELY == 0 {
+			// Windows refuses a blocked LOCK with a following command in its
+			// compound (MS-SMB2 3.3.5.2.7 product behavior).
+			if r.header.NextCommand != 0 {
+				return nt_status.NT_STATUS_INTERNAL_ERROR
+			}
+			return c.waitForByteRange(r, resp, open, req.Locks[0])
+		}
 	}
 	if status.IsSuccess() {
 		resp.command = commands.NewLockResponse()

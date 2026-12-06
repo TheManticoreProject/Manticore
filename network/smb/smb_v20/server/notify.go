@@ -8,7 +8,6 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/codes"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/command_interface"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header/flags"
@@ -156,6 +155,7 @@ func (c *Connection) cancel(h *header.Header, session *Session) {
 			p.finish(nt_status.NT_STATUS_CANCELLED, nil)
 		}
 	}
+	c.cancelByteRangeLocks(h, session)
 }
 
 // cleanupNotifies completes the requests pending on a handle being closed.
@@ -172,6 +172,7 @@ func (c *Connection) cleanupNotifies(open *Open) {
 // from any goroutine.
 func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_STATUS, command_interface.CommandInterface) {
 	session, messageID, charge := r.session, r.header.MessageId, r.header.CreditCharge
+	command := r.header.Command
 	sign := r.header.Flags.IsSigned() || session.signingRequired
 	var encryptedBy *Session
 	if r.encrypted {
@@ -179,12 +180,12 @@ func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_
 	}
 
 	return func(status nt_status.NT_STATUS, body command_interface.CommandInterface) {
-		logger.Debugf("SMB2 server: %s CHANGE_NOTIFY %d completed with %s", c.remote, asyncID, status)
+		logger.Debugf("SMB2 server: %s %s %d completed with %s", c.remote, command, asyncID, status)
 		if body == nil {
-			body = commands.NewErrorResponse(codes.SMB2_CHANGE_NOTIFY)
+			body = commands.NewErrorResponse(command)
 		}
 		h := header.NewHeader()
-		h.Command = codes.SMB2_CHANGE_NOTIFY
+		h.Command = command
 		h.Status = uint32(status)
 		h.Flags = flags.SMB2_FLAGS_SERVER_TO_REDIR | flags.SMB2_FLAGS_ASYNC_COMMAND
 		h.MessageId = messageID
@@ -194,7 +195,7 @@ func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_
 
 		resp := &response{header: h, command: body, session: session, sign: sign}
 		if err := c.sendResponses([]*response{resp}, encryptedBy); err != nil {
-			logger.Debugf("SMB2 server: failed to complete a CHANGE_NOTIFY for %s: %v", c.remote, err)
+			logger.Debugf("SMB2 server: failed to complete %s for %s: %v", command, c.remote, err)
 		}
 	}
 }

@@ -334,6 +334,7 @@ func (c *Connection) closeOpen(open *Open) error {
 	c.cleanupNotifies(open)
 	c.server.oplocks.release(open)
 	c.server.shareModes.release(open)
+	c.closePendingByteRangeLocks(open)
 	c.server.byteLocks.closeOpen(c, open)
 	open.file.Close()
 	if !open.deleteOnClose {
