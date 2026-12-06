@@ -66,7 +66,7 @@ func (c *Client) SetAuthKerberos(authLevel uint8, kc *kerberos.KerberosClient, s
 	// tokens. No enctype is forced here — the client's TGS-REQ prefers AES, so an
 	// AES-capable target produces AES per-message protection, and a target that
 	// can only issue an RC4 session key transparently falls back to RC4 tokens.
-	_, ticketRaw, key, keyEType, err := kc.GetTGS(spn, true)
+	ticketRaw, key, keyEType, err := kc.ServiceTicketForSession(spn)
 	if err != nil {
 		return fmt.Errorf("dcerpc auth: kerberos GetTGS %q: %w", spn, err)
 	}

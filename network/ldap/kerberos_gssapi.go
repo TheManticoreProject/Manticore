@@ -131,7 +131,7 @@ func (g *nativeGSSAPIClient) InitSecContext(target string, token []byte) ([]byte
 // which this native mechanism does not need.
 func (g *nativeGSSAPIClient) InitSecContextWithOptions(target string, token []byte, _ []int) ([]byte, bool, error) {
 	if g.ctx == nil {
-		_, ticketRaw, key, keyEType, err := g.kc.GetTGS(target, true)
+		ticketRaw, key, keyEType, err := g.kc.ServiceTicketForSession(target)
 		if err != nil {
 			return nil, false, fmt.Errorf("ldap gssapi: GetTGS %q: %w", target, err)
 		}

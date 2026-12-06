@@ -62,7 +62,7 @@ func (c *KerberosClient) resolveKDCForRealm(realm string) (string, error) {
 // re-issues the TGS-REQ — repeating until the service ticket is obtained. A
 // KDC_ERR_WRONG_REALM error is handled by retrying with the corrected target
 // realm the KDC named. Cycles and over-long chains are rejected.
-func (c *KerberosClient) chaseServiceTicket(sname messages.PrincipalName, includePAC bool) (messages.Ticket, []byte, []byte, int, error) {
+func (c *KerberosClient) chaseServiceTicket(sname messages.PrincipalName, includePAC bool, sessionSPN string) (messages.Ticket, []byte, []byte, int, error) {
 	// The credential presented at the current hop. It starts as the home TGT and
 	// becomes each successive referral TGT.
 	tgt := c.tgtTicket
@@ -122,6 +122,9 @@ func (c *KerberosClient) chaseServiceTicket(sname messages.PrincipalName, includ
 			// The requested service ticket was issued — cache it (for export) and
 			// return it.
 			c.cacheServiceTicket(rep.TicketRaw, *encRep)
+			if sessionSPN != "" {
+				c.cacheSessionTicket(sessionSPN, rep.TicketRaw, encRep)
+			}
 			return rep.Ticket, rep.TicketRaw, encRep.Key.KeyValue, encRep.Key.KeyType, nil
 		}
 
