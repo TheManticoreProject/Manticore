@@ -67,7 +67,13 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 	if c.pendingNotifies() >= c.server.config.MaxNotifiesPerConnection {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 	}
-	changes, stopWatch, err := watcher.Watch(open.currentPath(), req.Flags&commands.SMB2_WATCH_TREE != 0)
+	path, unlock, err := open.lockBackendPath()
+	if err != nil {
+		return smb1.StatusForFSError(err)
+	}
+	generation := open.pathGeneration
+	changes, stopWatch, err := watcher.Watch(path, req.Flags&commands.SMB2_WATCH_TREE != 0)
+	unlock()
 	if err != nil {
 		return smb1.StatusForFSError(err)
 	}
@@ -104,7 +110,17 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 					return
 				}
 				if admits(req.CompletionFilter, change) {
+					// A native polling watch holds a pathname. After a rename,
+					// updates from that watch can describe a replacement entry.
+					lock := &open.tree.namespace().pathMutex
+					lock.RLock()
+					if open.tree.nativeRoot != nil && open.pathGeneration != generation {
+						lock.RUnlock()
+						p.finish(nt_status.NT_STATUS_NOTIFY_CLEANUP, commands.NewChangeNotifyResponse())
+						return
+					}
 					status, body := notification(change, changes, req.CompletionFilter, int(req.OutputBufferLength))
+					lock.RUnlock()
 					p.finish(status, body)
 					return
 				}
@@ -112,7 +128,7 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 		}
 	}()
 
-	logger.Debugf("SMB2 server: %s watching %q (filter 0x%x) as CHANGE_NOTIFY %d", c.remote, open.currentPath(), req.CompletionFilter, p.asyncID)
+	logger.Debugf("SMB2 server: %s watching %q (filter 0x%x) as CHANGE_NOTIFY %d", c.remote, path, req.CompletionFilter, p.asyncID)
 	resp.asyncID = p.asyncID
 	return nt_status.NT_STATUS_PENDING
 }

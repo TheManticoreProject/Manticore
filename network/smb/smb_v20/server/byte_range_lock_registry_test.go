@@ -32,7 +32,7 @@ func TestCloseOfReplacedPathPreservesReplacementByteRangeLocks(t *testing.T) {
 		t.Cleanup(func() { _ = file.Close() })
 		open := &Open{id: 1, path: path, tree: tree, file: file}
 		c.opens[open.id] = open
-		srv.openFiles.add(open, path)
+		srv.openFiles.add(open, path, path)
 		srv.byteLocks.addOpen(open, smb1.FileAttr{})
 		return open
 	}

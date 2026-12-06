@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -158,7 +159,8 @@ type Share struct {
 
 type registeredShare struct {
 	*Share
-	pathScope *Share
+	pathScope  *Share
+	nativeRoot smb1.DirectoryRootPathProvider
 }
 
 // Server is an SMB 2/3 server.
@@ -171,6 +173,9 @@ type Server struct {
 	// Disk shares can expose the same backing paths. Serialize renames with
 	// delete-on-close across the server, including during the backend Close.
 	renameDeleteMutex sync.Mutex
+	// Native keys are absolute. Keep their lock stable when a later export
+	// overlaps two previously independent roots.
+	nativePaths Share
 
 	mutex     sync.RWMutex
 	handlers  []Handler
@@ -312,9 +317,15 @@ func (s *Server) AddShare(share *Share) error {
 	if reflect.ValueOf(share.FS).Comparable() {
 		for _, other := range s.shares {
 			if reflect.ValueOf(other.FS).Comparable() && other.FS == share.FS {
-				registered.pathScope = other.pathScope
-				break
+				registered.pathScope, registered.nativeRoot = other.pathScope, other.nativeRoot
+				s.shares[key] = registered
+				return nil
 			}
+		}
+	}
+	if native, ok := share.FS.(smb1.DirectoryRootPathProvider); ok {
+		if root, err := native.DirectoryRootPath(); err == nil && filepath.IsAbs(root) {
+			registered.pathScope, registered.nativeRoot = &s.nativePaths, native
 		}
 	}
 	s.shares[key] = registered

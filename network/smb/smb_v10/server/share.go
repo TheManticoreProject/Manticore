@@ -263,6 +263,12 @@ type DirectoryEntryPathProvider interface {
 	DirectoryEntryPath(path string) (string, error)
 }
 
+// DirectoryRootPathProvider returns the current absolute host name of the
+// held share root for comparisons between exports.
+type DirectoryRootPathProvider interface {
+	DirectoryRootPath() (string, error)
+}
+
 // DirectoryEmptyProvider checks for physical children, including names omitted
 // from a client's directory listing.
 type DirectoryEmptyProvider interface {

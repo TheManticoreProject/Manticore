@@ -53,6 +53,10 @@ type Open struct {
 	quotaScanned  bool
 	notifies      []*pendingNotify
 
+	// The namespace lock protects the operation path and its rename generation.
+	spelling       string
+	pathGeneration uint64
+
 	// deleteEntry identifies the name opened for DELETE access, including a
 	// final symlink that can name the same file as a different entry.
 	deleteEntry os.FileInfo
@@ -75,6 +79,21 @@ func (o *Open) currentPath() string {
 		return *renamed
 	}
 	return o.path
+}
+
+// lockBackendPath keeps a rename from changing the entry during a path operation.
+func (o *Open) lockBackendPath() (string, func(), error) {
+	lock := &o.tree.namespace().pathMutex
+	lock.RLock()
+	if o.tree.nativeRoot == nil {
+		return o.currentPath(), lock.RUnlock, nil
+	}
+	path, err := o.tree.relativeNamespacePath(o.link.key.path)
+	if err != nil {
+		lock.RUnlock()
+		return "", nil, err
+	}
+	return path, lock.RUnlock, nil
 }
 
 // lookupOpen resolves the FileId of a request to one of the tree's handles. A
@@ -151,8 +170,11 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	scope := r.tree.namespace()
 	scope.pathMutex.RLock()
 	defer scope.pathMutex.RUnlock()
-	entry := directoryEntryPath(share.FS, path)
-	if c.server.openFiles.hasPendingEntry(scope, path, entry, true) {
+	spelling, entry, err := r.tree.namespacePaths(path)
+	if err != nil {
+		return smb1.StatusForFSError(err)
+	}
+	if c.server.openFiles.hasPendingEntry(scope, spelling, entry, true) {
 		return nt_status.NT_STATUS_DELETE_PENDING
 	}
 	// Checked before the backend opens anything, so a refused open cannot truncate.
@@ -192,7 +214,7 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	open.file, open.isDir = file, attr.IsDir
 	c.server.byteLocks.addOpen(open, attr)
 	c.opens[open.id] = open
-	c.server.openFiles.add(open, entry)
+	c.server.openFiles.add(open, spelling, entry)
 	r.fileID = open.fileID()
 
 	answer := commands.NewCreateResponse()
@@ -325,12 +347,16 @@ func (c *Connection) close(r *request, resp *response) nt_status.NT_STATUS {
 
 	answer := commands.NewCloseResponse()
 	if open.pipe == nil && req.Flags&commands.SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB != 0 {
-		if attr, err := open.fs().Stat(open.currentPath()); err == nil {
-			answer.Flags = commands.SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB
-			answer.CreationTime, answer.LastAccessTime = filetime(attr.Created), filetime(attr.Accessed)
-			answer.LastWriteTime, answer.ChangeTime = filetime(attr.Modified), filetime(attr.Changed)
-			answer.AllocationSize, answer.EndOfFile = uint64(attr.AllocationSize), uint64(attr.Size)
-			answer.FileAttributes = attributesOf(attr)
+		if path, unlock, err := open.lockBackendPath(); err == nil {
+			attr, statErr := open.fs().Stat(path)
+			unlock()
+			if statErr == nil {
+				answer.Flags = commands.SMB2_CLOSE_FLAG_POSTQUERY_ATTRIB
+				answer.CreationTime, answer.LastAccessTime = filetime(attr.Created), filetime(attr.Accessed)
+				answer.LastWriteTime, answer.ChangeTime = filetime(attr.Modified), filetime(attr.Changed)
+				answer.AllocationSize, answer.EndOfFile = uint64(attr.AllocationSize), uint64(attr.Size)
+				answer.FileAttributes = attributesOf(attr)
+			}
 		}
 	}
 	if err := c.closeOpen(open); err != nil {
@@ -370,8 +396,12 @@ func (c *Connection) closeOpen(open *Open) error {
 		// MS-FSA 2.1.5.5 marks a directory only while it is empty.
 		// If listing is unavailable, the final Rmdir still checks emptiness
 		// and may succeed with permission to modify just the parent.
-		empty, err := directoryEmpty(open.fs(), path)
-		markDelete = !errors.Is(err, smb1.ErrNotFound) && (err != nil || empty)
+		if relative, err := open.tree.relativeNamespacePath(path); err == nil {
+			empty, err := directoryEmpty(open.fs(), relative)
+			markDelete = !errors.Is(err, smb1.ErrNotFound) && (err != nil || empty)
+		} else {
+			markDelete = false
+		}
 	}
 	deleting := c.server.openFiles.close(open, markDelete)
 	c.server.shareModes.release(open)
@@ -379,7 +409,14 @@ func (c *Connection) closeOpen(open *Open) error {
 	if deleting == nil {
 		return nil
 	}
-	return c.deleteClosedPath(deleting, path)
+	relative, err := deleting.tree.relativeNamespacePath(path)
+	if errors.Is(err, smb1.ErrAccessDenied) || errors.Is(err, smb1.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return c.deleteClosedPath(deleting, relative)
 }
 
 func directoryEmpty(fs smb1.FileSystem, path string) (bool, error) {
