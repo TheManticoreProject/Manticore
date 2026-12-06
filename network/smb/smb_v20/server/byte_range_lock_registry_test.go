@@ -32,7 +32,7 @@ func TestCloseOfReplacedPathPreservesReplacementByteRangeLocks(t *testing.T) {
 		t.Cleanup(func() { _ = file.Close() })
 		open := &Open{id: 1, path: path, tree: tree, file: file}
 		c.opens[open.id] = open
-		srv.openFiles.add(open)
+		srv.openFiles.add(open, path)
 		srv.byteLocks.addOpen(open, smb1.FileAttr{})
 		return open
 	}
@@ -61,7 +61,7 @@ func TestCloseOfReplacedPathPreservesReplacementByteRangeLocks(t *testing.T) {
 		if err := fs.Rename("source", "target", true); err != nil {
 			t.Fatal(err)
 		}
-		srv.renameOpens(share, "source", "target")
+		srv.renameOpens(share, "source", "target", "source", "target")
 	}()
 	if err := <-closed; err != nil {
 		t.Fatal(err)

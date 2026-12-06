@@ -454,14 +454,17 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		scope.pathMutex.Lock()
 		defer scope.pathMutex.Unlock()
 		source := open.currentPath()
-		if c.server.openFiles.hasPendingPath(scope, source, false) {
+		sourceEntry := open.link.key.path
+		targetEntry := directoryEntryPath(fs, target)
+		if c.server.openFiles.hasPendingEntry(scope, source, sourceEntry, false) {
 			return nt_status.NT_STATUS_ACCESS_DENIED
 		}
-		destination := target
+		destination, destinationEntry := target, targetEntry
 		if !rename.ReplaceIfExists {
 			destination = target[:max(strings.LastIndexByte(target, '/'), 0)]
+			destinationEntry = targetEntry[:max(strings.LastIndexByte(targetEntry, '/'), 0)]
 		}
-		if c.server.openFiles.hasPendingPath(scope, destination, true) {
+		if c.server.openFiles.hasPendingEntry(scope, destination, destinationEntry, true) {
 			return nt_status.NT_STATUS_DELETE_PENDING
 		}
 		// Replacing a file another open still holds is refused ([MS-FSA]
@@ -474,7 +477,7 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		if err = fs.Rename(source, target, rename.ReplaceIfExists); err == nil {
 			// Every open of the file, or of anything beneath a renamed directory,
 			// moves with it, on whichever connection it was opened.
-			c.server.renameOpens(scope, source, target)
+			c.server.renameOpens(scope, source, target, sourceEntry, targetEntry)
 		}
 	default:
 		return nt_status.NT_STATUS_INVALID_INFO_CLASS

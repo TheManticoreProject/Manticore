@@ -3,6 +3,8 @@ package server
 import (
 	"strings"
 	"sync"
+
+	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 )
 
 // openRegistry records every open on the server, across connections, so a
@@ -33,11 +35,11 @@ func newOpenRegistry() *openRegistry {
 }
 
 // add records an open.
-func (r *openRegistry) add(open *Open) {
+func (r *openRegistry) add(open *Open, path string) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.opens[open] = struct{}{}
-	key := openPath{share: open.tree.namespace(), path: open.currentPath()}
+	key := openPath{share: open.tree.namespace(), path: path}
 	link := r.links[key]
 	if link == nil {
 		link = &openLink{key: key}
@@ -45,6 +47,20 @@ func (r *openRegistry) add(open *Open) {
 	}
 	link.count++
 	open.link = link
+}
+
+func directoryEntryPath(fs smb1.FileSystem, path string) string {
+	if backend, ok := fs.(smb1.DirectoryEntryPathProvider); ok {
+		if name, err := backend.DirectoryEntryPath(path); err == nil {
+			return name
+		}
+	}
+	return path
+}
+
+func (r *openRegistry) hasPendingEntry(scope *Share, path, entry string, includeParents bool) bool {
+	return r.hasPendingPath(scope, entry, includeParents) ||
+		path != entry && r.hasPendingPath(scope, path, includeParents)
 }
 
 // close forgets an open and returns the original deleting open on the last close.
@@ -103,21 +119,41 @@ func (r *openRegistry) holdsAt(scope *Share, path string) bool {
 // itself and, for a directory, everything beneath it. The path-keyed entries
 // move in the same step so their keys match the path the open reports. The
 // caller holds the share's path mutex across the rename.
-func (s *Server) renameOpens(scope *Share, from, to string) {
+func (s *Server) renameOpens(scope *Share, from, to, fromEntry, toEntry string) {
 	s.shareModes.mutex.Lock()
 	defer s.shareModes.mutex.Unlock()
 	s.openFiles.mutex.Lock()
 	defer s.openFiles.mutex.Unlock()
 
+	type pathMove struct {
+		open        *Open
+		path, entry string
+	}
+	var moves []pathMove
+	// Compute every move before changing the key shared by sibling opens.
 	for open := range s.openFiles.opens {
 		if open.tree.namespace() != scope {
 			continue
 		}
 		old := open.currentPath()
-		moved, ok := renamedPath(old, from, to)
-		if !ok {
+		moved, spellingMoved := renamedPath(old, from, to)
+		link := open.link
+		entry, entryMoved := renamedPath(link.key.path, fromEntry, toEntry)
+		entryMoved = entryMoved && s.openFiles.links[link.key] == link
+		if !spellingMoved && !entryMoved {
 			continue
 		}
+		if !spellingMoved {
+			moved = to + entry[len(toEntry):]
+		}
+		if !entryMoved {
+			entry = link.key.path
+		}
+		moves = append(moves, pathMove{open: open, path: moved, entry: entry})
+	}
+	for _, move := range moves {
+		open, moved := move.open, move.path
+		old := open.currentPath()
 		oldKey, newKey := fileKey(open.tree.Share, old), fileKey(open.tree.Share, moved)
 		if _, held := s.shareModes.opens[oldKey][open]; held {
 			delete(s.shareModes.opens[oldKey], open)
@@ -131,11 +167,11 @@ func (s *Server) renameOpens(scope *Share, from, to string) {
 		}
 		s.byteLocks.renameOpen(open, moved)
 		link := open.link
-		if link.key.path != moved {
+		if link.key.path != move.entry {
 			if s.openFiles.links[link.key] == link {
 				delete(s.openFiles.links, link.key)
 			}
-			link.key.path = moved
+			link.key.path = move.entry
 			s.openFiles.links[link.key] = link
 		}
 		open.renamed.Store(&moved)

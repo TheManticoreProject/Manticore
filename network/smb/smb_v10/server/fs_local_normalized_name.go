@@ -22,6 +22,35 @@ func (fs *LocalFileSystem) NormalizedName(_ string, file File) (string, error) {
 	if handle == nil {
 		return "", errors.ErrUnsupported
 	}
+	return fs.normalizedRelativeName(handle)
+}
+
+// DirectoryEntryPath resolves the parent through the share root and preserves
+// the terminal name. The final symlink or hard link is a distinct entry, even
+// when another name resolves to the same file.
+func (fs *LocalFileSystem) DirectoryEntryPath(path string) (string, error) {
+	parent, name := splitPath(path)
+	if parent == "" {
+		return path, nil
+	}
+	directory, err := fs.rootDir.OpenRoot(rel(parent))
+	if err != nil {
+		return "", translate(err)
+	}
+	defer directory.Close()
+	handle, err := directory.Open(".")
+	if err != nil {
+		return "", translate(err)
+	}
+	defer handle.Close()
+	parent, err = fs.normalizedRelativeName(handle)
+	if err != nil {
+		return "", err
+	}
+	return joinPath(parent, name), nil
+}
+
+func (fs *LocalFileSystem) normalizedRelativeName(handle *os.File) (string, error) {
 	held, err := handle.Stat()
 	if err != nil {
 		return "", translate(err)

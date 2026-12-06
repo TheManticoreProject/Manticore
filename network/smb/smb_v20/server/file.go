@@ -151,7 +151,8 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	scope := r.tree.namespace()
 	scope.pathMutex.RLock()
 	defer scope.pathMutex.RUnlock()
-	if c.server.openFiles.hasPendingPath(scope, path, true) {
+	entry := directoryEntryPath(share.FS, path)
+	if c.server.openFiles.hasPendingEntry(scope, path, entry, true) {
 		return nt_status.NT_STATUS_DELETE_PENDING
 	}
 	// Checked before the backend opens anything, so a refused open cannot truncate.
@@ -191,7 +192,7 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	open.file, open.isDir = file, attr.IsDir
 	c.server.byteLocks.addOpen(open, attr)
 	c.opens[open.id] = open
-	c.server.openFiles.add(open)
+	c.server.openFiles.add(open, entry)
 	r.fileID = open.fileID()
 
 	answer := commands.NewCreateResponse()
@@ -361,7 +362,9 @@ func (c *Connection) closeOpen(open *Open) error {
 	defer c.server.renameDeleteMutex.Unlock()
 	scope.pathMutex.Lock()
 	defer scope.pathMutex.Unlock()
-	path := open.currentPath()
+	// A directory alias in the client's spelling can move independently of
+	// the opened link. Delete through the recorded entry path.
+	path := open.link.key.path
 	markDelete := open.deleteOnClose
 	if markDelete && open.isDir {
 		// MS-FSA 2.1.5.5 marks a directory only while it is empty.
@@ -395,8 +398,8 @@ func (c *Connection) releaseDiskOpen(open *Open) {
 	open.file.Close()
 }
 
-// deleteClosedPath checks the identity captured by the deleting open against
-// the last close's current path. Both close and rename locks are held.
+// deleteClosedPath verifies the original deleting open's identity at the
+// current entry path. Both close and rename locks are held.
 func (c *Connection) deleteClosedPath(open *Open, path string) error {
 	share := open.tree.Share
 	if open.byteLocks.pathDeleted {
