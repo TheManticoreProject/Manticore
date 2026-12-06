@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"slices"
@@ -93,6 +94,11 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 		}
 		encoded, variable, status = encodeFileInfo(req.FileInfoClass, open, attr)
 	case commands.SMB2_0_INFO_FILESYSTEM:
+		class := infoclass.FsInformationClass(req.FileInfoClass)
+		if class == infoclass.FileFsControlInformation || class == infoclass.FileFsObjectIdInformation {
+			encoded, status = queryVolumeMetadata(open, class, req.OutputBufferLength)
+			break
+		}
 		volume, err := open.fs().VolumeInfo()
 		if err != nil {
 			return smb1.StatusForFSError(err)
@@ -268,6 +274,38 @@ func (c *Connection) queryNormalizedName(open *Open, outputLength uint32, resp *
 	answer.OutputBuffer = encoded
 	resp.command = answer
 	return status
+}
+
+func queryVolumeMetadata(open *Open, class infoclass.FsInformationClass, outputLength uint32) ([]byte, nt_status.NT_STATUS) {
+	const objectIDSize = 64
+	size := uint32(objectIDSize)
+	if class == infoclass.FileFsControlInformation {
+		size = filesystem.FileFsControlInformationSize
+	}
+	if outputLength < size {
+		return nil, nt_status.NT_STATUS_INFO_LENGTH_MISMATCH
+	}
+	provider, ok := open.fs().(smb1.VolumeMetadataProvider)
+	if !ok {
+		return nil, nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+	if class == infoclass.FileFsControlInformation {
+		if status := open.require(fileflags.FILE_READ_DATA); !status.IsSuccess() {
+			return nil, status
+		}
+	}
+	record, status := provider.QueryVolumeMetadata(open.file, class)
+	if status != nt_status.NT_STATUS_SUCCESS {
+		return nil, status
+	}
+	if len(record) != int(size) {
+		return nil, nt_status.NT_STATUS_INTERNAL_ERROR
+	}
+	if class == infoclass.FileFsControlInformation {
+		record = bytes.Clone(record)
+		clear(record[44:])
+	}
+	return record, nt_status.NT_STATUS_SUCCESS
 }
 
 // encodeVolumeInfo renders a file-system information class.

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/informationlevels"
+	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
+	"github.com/TheManticoreProject/Manticore/windows/filesystem/infoclass"
 )
 
 // ShareType is the Service string a tree connect reports, describing what kind of
@@ -246,6 +248,13 @@ type FileCompressionInformationProvider interface {
 // if it cannot determine a canonical name.
 type NormalizedNameProvider interface {
 	NormalizedName(path string, file File) (string, error)
+}
+
+// VolumeMetadataProvider queries FileFsControlInformation or
+// FileFsObjectIdInformation for the volume containing the open. The
+// result is a fixed-size MS-FSCC record, or the backing store's status.
+type VolumeMetadataProvider interface {
+	QueryVolumeMetadata(file File, class infoclass.FsInformationClass) ([]byte, nt_status.NT_STATUS)
 }
 
 // FileSystem is the storage behind a disk share.
