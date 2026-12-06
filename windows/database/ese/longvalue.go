@@ -2,8 +2,11 @@ package ese
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
+	"math"
+	"slices"
 )
 
 // lvEntry is one reconstructed leaf entry of a long-value B-tree: its full key and value.
@@ -111,32 +114,41 @@ func (t *Table) resolveLongValue(lid []byte) ([]byte, error) {
 		data   []byte
 	}
 	var segs []seg
-	var end, total uint64
+	var logicalSize uint64
+	var haveRoot bool
 	for _, e := range t.lvLeaves {
-		if len(e.key) != len(prefix)+4 || !bytes.Equal(e.key[:len(prefix)], prefix) {
-			continue // header entry (key==prefix) or a different LID
-		}
-		offset := uint64(binary.BigEndian.Uint32(e.key[len(prefix):]))
-		data := e.data
-		if len(data) > 0 && data[0] == 0x18 {
-			return nil, fmt.Errorf("ese: compressed long value (LZXPRESS) not supported")
-		}
-		segs = append(segs, seg{offset: offset, data: data})
-		total += uint64(len(data))
-		if offset+uint64(len(data)) > end {
-			end = offset + uint64(len(data))
+		switch {
+		case bytes.Equal(e.key, prefix):
+			// LVROOT stores the reference count and logical size as LE uint32s.
+			if haveRoot || len(e.data) != 8 {
+				return nil, fmt.Errorf("ese: invalid or unsupported long-value root for id % x", lid)
+			}
+			logicalSize = uint64(binary.LittleEndian.Uint32(e.data[4:8]))
+			haveRoot = true
+		case len(e.key) == len(prefix)+4 && bytes.HasPrefix(e.key, prefix):
+			offset := uint64(binary.BigEndian.Uint32(e.key[len(prefix):]))
+			segs = append(segs, seg{offset: offset, data: e.data})
 		}
 	}
-	if len(segs) == 0 {
-		return nil, fmt.Errorf("ese: long value % x not found", lid)
+	if !haveRoot {
+		return nil, fmt.Errorf("ese: long-value root for id % x not found", lid)
 	}
-	// The segments of a long value tile it from offset 0 without gaps, so the value can be
-	// no longer than the data they carry. A segment key claiming a larger offset is corrupt;
-	// honouring it would allocate up to 4 GiB of zeros (or wrap int on 32-bit builds).
-	if end > total {
-		return nil, fmt.Errorf("ese: long value % x: segments end at offset %d but carry only %d bytes", lid, end, total)
+
+	slices.SortFunc(segs, func(a, b seg) int { return cmp.Compare(a.offset, b.offset) })
+	// Uncompressed chunks fill the logical extent without gaps. The next
+	// chunk offset (or the logical size for the last chunk) measures the
+	// expected size independently of the payload's first byte.
+	var end uint64
+	for _, s := range segs {
+		if s.offset != end {
+			return nil, fmt.Errorf("ese: compressed or invalid long-value chunk at offset %d", s.offset)
+		}
+		end += uint64(len(s.data))
 	}
-	out := make([]byte, end)
+	if end != logicalSize || logicalSize > uint64(math.MaxInt) {
+		return nil, fmt.Errorf("ese: long-value chunks contain %d bytes for a declared size of %d", end, logicalSize)
+	}
+	out := make([]byte, int(logicalSize))
 	for _, s := range segs {
 		copy(out[s.offset:], s.data)
 	}
