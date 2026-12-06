@@ -71,6 +71,10 @@ type authState struct {
 	// offeredMechanisms retains the original SPNEGO offer until the selected
 	// mechanism supplies its first token when NTLM was not offered optimistically.
 	offeredMechanisms []asn1.ObjectIdentifier
+	kerberosMechList  []byte
+	// verifiedPresentations records the confirmed interface for each ID in the
+	// current security context. Association.Handle serializes its use.
+	verifiedPresentations map[uint16]struct{}
 }
 
 func (a *Association) continueAuth(trailer *pdu.SecTrailer, token []byte) (*authState, []byte, error) {
@@ -83,6 +87,10 @@ func (a *Association) continueAuth(trailer *pdu.SecTrailer, token []byte) (*auth
 	}
 	switch state.authType {
 	case pdu.AuthTypeGSSNegotiate:
+		if state.kerberos != nil {
+			reply, err := state.nextSPNEGOKerberos(token)
+			return state, reply, err
+		}
 		reply, err := state.nextSPNEGONTLM(token)
 		return state, reply, err
 	case pdu.AuthTypeGSSKerberos:
@@ -105,9 +113,18 @@ func (s *authState) protectsMessages() bool {
 
 // startAuth processes the first security token and returns the pending or
 // established state and the token to send in the bind acknowledgment.
-func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte) (*authState, []byte, error) {
+func (d *Dispatcher) startAuth(trailer *pdu.SecTrailer, token []byte, packetFlags pdu.PFCFlags) (*authState, []byte, error) {
 	if trailer.AuthType == pdu.AuthTypeGSSKerberos {
 		return d.startKerberosConnect(trailer, token)
+	}
+	if trailer.AuthType == pdu.AuthTypeGSSNegotiate && d.kerberos != nil {
+		init, err := spnego.ParseNegTokenInit(token)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(init.MechTypes) != 0 && (init.MechTypes[0].Equal(spnego.KerberosOID) || init.MechTypes[0].Equal(spnego.MSKerberosOID)) {
+			return d.startSPNEGOKerberosIntegrity(trailer, init, packetFlags)
+		}
 	}
 	if d.ntlm == nil {
 		return nil, nil, fmt.Errorf("this endpoint accepts no authenticated bind")
@@ -210,8 +227,8 @@ func (s *authState) unprotectRequest(fragment []byte, header *pdu.Header, object
 	if trailer.AuthType != s.authType || trailer.AuthLevel != s.authLevel || trailer.AuthContextID != s.contextID {
 		return nil, fmt.Errorf("the request's sec_trailer does not match the bound security context")
 	}
-	if len(authValue) != security.SignatureSize {
-		return nil, fmt.Errorf("auth_length %d, want %d", len(authValue), security.SignatureSize)
+	if want := s.authValueLength(); len(authValue) != want {
+		return nil, fmt.Errorf("auth_length %d, want %d", len(authValue), want)
 	}
 
 	fragLength := int(header.FragLength)
@@ -223,6 +240,16 @@ func (s *authState) unprotectRequest(fragment []byte, header *pdu.Header, object
 	stubEnd := fragLength - authLength - pdu.SecTrailerSize
 	if fragLength > len(fragment) || stubEnd < stubStart {
 		return nil, fmt.Errorf("authenticated request stub bounds invalid")
+	}
+	stubLength := stubEnd - stubStart - int(trailer.AuthPadLength)
+	if stubLength < 0 {
+		return nil, fmt.Errorf("auth_pad_length %d exceeds the stub", trailer.AuthPadLength)
+	}
+	if s.kerberos != nil {
+		if err := s.kerberos.VerifyMIC(fragment[:fragLength-authLength], authValue); err != nil {
+			return nil, err
+		}
+		return append([]byte(nil), fragment[stubStart:stubStart+stubLength]...), nil
 	}
 
 	// Work on a copy so the caller's buffer is left alone; the stub is a
@@ -237,10 +264,7 @@ func (s *authState) unprotectRequest(fragment []byte, header *pdu.Header, object
 	if err := s.sec.VerifySignature(buffer, signature); err != nil {
 		return nil, err
 	}
-	if int(trailer.AuthPadLength) > len(stub) {
-		return nil, fmt.Errorf("auth_pad_length %d exceeds the stub", trailer.AuthPadLength)
-	}
-	return append([]byte(nil), stub[:len(stub)-int(trailer.AuthPadLength)]...), nil
+	return append([]byte(nil), stub[:stubLength]...), nil
 }
 
 // stripConnectVerifier checks the request against the bound security context
@@ -277,8 +301,8 @@ func (s *authState) protectResponse(header pdu.Header, allocHint uint32, context
 
 	trailer := pdu.SecTrailer{AuthType: s.authType, AuthLevel: s.authLevel, AuthPadLength: uint8(pad), AuthContextID: s.contextID}
 	header.PacketType = pdu.PacketTypeResponse
-	header.AuthLength = security.SignatureSize
-	header.FragLength = uint16(pdu.HeaderSize + len(body) + len(padded) + pdu.SecTrailerSize + security.SignatureSize)
+	header.AuthLength = uint16(s.authValueLength())
+	header.FragLength = uint16(pdu.HeaderSize + len(body) + len(padded) + pdu.SecTrailerSize + int(header.AuthLength))
 	encodedHeader, err := header.Marshal()
 	if err != nil {
 		return nil, err
@@ -289,6 +313,14 @@ func (s *authState) protectResponse(header pdu.Header, allocHint uint32, context
 	signed = append(signed, body...)
 	signed = append(signed, padded...)
 	signed = append(signed, trailer.Marshal()...)
+
+	if s.kerberos != nil {
+		mic, err := s.kerberos.MakeMIC(signed)
+		if err != nil {
+			return nil, err
+		}
+		return append(signed, mic...), nil
+	}
 
 	onWire, signature := padded, [security.SignatureSize]byte{}
 	if s.authLevel == pdu.AuthLevelPktPrivacy {
@@ -306,6 +338,14 @@ func (s *authState) protectResponse(header pdu.Header, allocHint uint32, context
 	return out, nil
 }
 
-// authOverhead is the most a protected response fragment adds to its stub:
-// up to 15 bytes of padding, the sec_trailer and the signature.
-const authOverhead = secTrailerAlign - 1 + pdu.SecTrailerSize + security.SignatureSize
+func (s *authState) authValueLength() int {
+	if s.kerberos != nil {
+		return s.kerberos.MICTokenLen()
+	}
+	return security.SignatureSize
+}
+
+// authOverhead bounds the verifier and padding added to a response fragment.
+func (s *authState) authOverhead() int {
+	return secTrailerAlign - 1 + pdu.SecTrailerSize + s.authValueLength()
+}

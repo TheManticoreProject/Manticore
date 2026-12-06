@@ -53,11 +53,17 @@
 // for the configured service principal. It verifies the ticket and
 // authenticator, including replay checks, before serving a call. A native
 // Windows DCE-style exchange completes in an authenticated alter_context.
+// The same service credentials enable DCE-style Kerberos SPNEGO at packet
+// integrity with negotiated header signing. Each request and response
+// fragment carries a MIC over the header, padded stub and security trailer.
+// The first protected call on a presentation context identifies its bound
+// interface in a signed verification trailer, which the dispatcher removes
+// before invoking the service.
 //
 // Requests on an association with incomplete authentication or a bad verifier
 // are faulted with nca_s_fault_access_denied. The call level (3) is refused, as
-// is privacy without 128-bit keys. An association that negotiated security
-// cannot be rebound without it. An authenticated association's PDUs are
+// is NTLM privacy without 128-bit keys. A rebind must preserve the negotiated
+// protection level. An authenticated association's PDUs are
 // processed one at a time, since its security context advances with every PDU
 // in wire order.
 //

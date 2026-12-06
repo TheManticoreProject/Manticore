@@ -1,8 +1,10 @@
 package rpcserver
 
 import (
+	"encoding/binary"
 	"fmt"
 
+	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
 )
@@ -25,13 +27,9 @@ func (d *Dispatcher) startKerberosConnect(trailer *pdu.SecTrailer, token []byte)
 
 	// Native Windows RPC can send a bare APPLICATION[14] AP-REQ. Preserve
 	// that framing in its AP-REP while reusing the normal GSS verifier.
-	bare := len(token) != 0 && token[0] == 0x6e
-	if bare {
-		wrapped, err := gssapi.WrapToken(gssapi.TokIDAPReq, token)
-		if err != nil {
-			return nil, nil, err
-		}
-		token = wrapped
+	token, bare, err := wrapBareAPReq(token)
+	if err != nil {
+		return nil, nil, err
 	}
 	reply, ctx, err := gssapi.AcceptSecContext(token, *d.kerberos)
 	if err != nil {
@@ -50,4 +48,87 @@ func (d *Dispatcher) startKerberosConnect(trailer *pdu.SecTrailer, token []byte)
 		state.kerberos = ctx
 	}
 	return state, reply, nil
+}
+
+func wrapBareAPReq(token []byte) ([]byte, bool, error) {
+	const applicationAPReq = 0x6e
+	if len(token) != 0 && token[0] == applicationAPReq {
+		wrapped, err := gssapi.WrapToken(gssapi.TokIDAPReq, token)
+		return wrapped, true, err
+	}
+	return token, false, nil
+}
+
+func (d *Dispatcher) startSPNEGOKerberosIntegrity(trailer *pdu.SecTrailer, init *spnego.NegTokenInit, packetFlags pdu.PFCFlags) (*authState, []byte, error) {
+	if trailer.AuthLevel != pdu.AuthLevelPktIntegrity || !packetFlags.Has(pdu.PFCSupportHeaderSign) {
+		return nil, nil, fmt.Errorf("Kerberos SPNEGO requires packet integrity with header signing")
+	}
+	token, _, err := wrapBareAPReq(init.MechToken)
+	if err != nil {
+		return nil, nil, err
+	}
+	options := *d.kerberos
+	options.EnforceSequence = true
+	reply, ctx, err := gssapi.AcceptSecContext(token, options)
+	if err != nil {
+		return nil, nil, err
+	}
+	const checksumFlagsOffset = 20
+	flags := binary.LittleEndian.Uint32(ctx.Authenticator().Cksum.Checksum[checksumFlagsOffset:])
+	if !ctx.AwaitingDCEReply() || flags&gssapi.GSSIntegFlag == 0 {
+		return nil, nil, fmt.Errorf("Kerberos did not negotiate DCE-style integrity")
+	}
+	_, apRep, err := gssapi.UnwrapToken(reply)
+	if err != nil {
+		return nil, nil, err
+	}
+	offer, err := spnego.MarshalMechTypeList(init.MechTypes)
+	if err != nil {
+		return nil, nil, err
+	}
+	response, err := spnego.NewNegTokenResp(spnego.NegStateAcceptIncomplete, init.MechTypes[0], apRep).Marshal()
+	if err != nil {
+		return nil, nil, err
+	}
+	wrapped, err := (&spnego.SecurityBlob{Data: response}).Marshal()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &authState{
+		authType: trailer.AuthType, authLevel: trailer.AuthLevel, contextID: trailer.AuthContextID,
+		kerberos: ctx, kerberosMechList: offer,
+	}, wrapped, nil
+}
+
+func (s *authState) nextSPNEGOKerberos(token []byte) ([]byte, error) {
+	third, err := parseSPNEGOContinuation(token)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.kerberos.AcceptDCEReply(third.ResponseToken); err != nil {
+		return nil, err
+	}
+	completion := spnego.NewNegTokenResp(spnego.NegStateAcceptCompleted, nil, nil)
+	if len(third.MechListMIC) != 0 {
+		if err := s.kerberos.VerifyMIC(s.kerberosMechList, third.MechListMIC); err != nil {
+			return nil, err
+		}
+		completion.MechListMIC, err = s.kerberos.MakeMIC(s.kerberosMechList)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		s.kerberos.ResetSendSeq(0)
+	}
+	response, err := completion.Marshal()
+	if err != nil {
+		return nil, err
+	}
+	wrapped, err := (&spnego.SecurityBlob{Data: response}).Marshal()
+	if err != nil {
+		return nil, err
+	}
+	s.kerberosMechList = nil
+	s.established = true
+	return wrapped, nil
 }

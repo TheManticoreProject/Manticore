@@ -31,7 +31,7 @@ func (s *authState) startSPNEGONTLM(token []byte) ([]byte, error) {
 	return (&spnego.SecurityBlob{Data: reply}).Marshal()
 }
 
-func (s *authState) nextSPNEGONTLM(token []byte) ([]byte, error) {
+func parseSPNEGOContinuation(token []byte) (*spnego.NegTokenResp, error) {
 	var wrapper spnego.SecurityBlob
 	if n, err := wrapper.Unmarshal(token); err != nil || n != len(token) {
 		return nil, fmt.Errorf("invalid SPNEGO continuation wrapper")
@@ -41,7 +41,14 @@ func (s *authState) nextSPNEGONTLM(token []byte) ([]byte, error) {
 		len(reply.SupportedMech) != 0 || len(reply.ResponseToken) == 0 {
 		return nil, fmt.Errorf("invalid SPNEGO continuation token")
 	}
+	return &reply, nil
+}
 
+func (s *authState) nextSPNEGONTLM(token []byte) ([]byte, error) {
+	reply, err := parseSPNEGOContinuation(token)
+	if err != nil {
+		return nil, err
+	}
 	if s.offeredMechanisms != nil {
 		challenge, err := s.acceptor.ContinueNegotiateToken(token, s.offeredMechanisms)
 		if err != nil {
