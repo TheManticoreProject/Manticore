@@ -72,6 +72,11 @@ var local = []Interface{
 	// Task Scheduler SASec (legacy 'at', documented as MS-TSCH alongside ATSvc).
 	{UUID: mustGUID("378e52b0-c0a9-11cf-822d-00aa0051e40f"), Version: v(1, 0), Name: "SASec", Title: "Task Scheduler (SASec)", Description: "Task Scheduler SASec interface.", Executable: "schedsvc.dll", Service: "Schedule", Protocol: "MS-TSCH", Pipes: []string{`\pipe\atsvc`}},
 
+	// Private interfaces in the Schedule service, identified by Windows symbol and endpoint inventories.
+	{UUID: mustGUID("0a74ef1c-41a4-4e06-83ae-dc74fb1cdd53"), Version: v(1, 0), Name: "IdleTask", Title: "Task Scheduler Idle Tasks", Description: "Registers and manages tasks that run while the system is idle.", Executable: "schedsvc.dll", Service: "Schedule", Pipes: []string{`\pipe\atsvc`}},
+	{UUID: mustGUID("3a9ef155-691d-4449-8d05-09ad57031823"), Version: v(1, 0), Name: "TaskSchedulerPrivate", Title: "Private Task Scheduler Interface", Description: "Manages tasks and background execution state through the private Scheduler interface.", Executable: "schedsvc.dll", Service: "Schedule", Pipes: []string{`\pipe\atsvc`}},
+	{UUID: mustGUID("33d84484-3626-47ee-8c6f-e7e98b113be1"), Version: v(2, 0), Name: "WPTaskScheduler", Title: "WPTaskScheduler Interface", Description: "Manages schedules through the WPTaskScheduler component.", Executable: "WPTaskScheduler.dll", Service: "Schedule"},
+
 	// Identified by name only; implementing image not well-established.
 	{UUID: mustGUID("c49a5a70-8a7f-4e70-ba16-1e8f1f193ef1"), Version: v(1, 0), Name: "AdhApis", Title: "Adh APIs", Description: "ADH (Application Deployment Helper) APIs."},
 	{UUID: mustGUID("8337aebc-5564-46fd-bc41-7798f18d2e4b"), Version: v(1, 0), Name: "DeviceCredentialManager", Title: "Device Credential Manager RPC Interface", Description: "Device credential manager."},
