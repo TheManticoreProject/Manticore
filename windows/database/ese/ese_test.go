@@ -298,6 +298,7 @@ func buildLVSampleEDB() ([]byte, []byte) {
 	})
 
 	blob := bigBlob(600)
+	blob[0], blob[400] = 0x18, 0x18
 	pageKey := []byte{0x00, 0x00, 0x00, 0x01} // LID reversed
 	segKey := func(off uint32) []byte {
 		b := make([]byte, 4)
@@ -305,7 +306,7 @@ func buildLVSampleEDB() ([]byte, []byte) {
 		return append(append([]byte(nil), pageKey...), b...)
 	}
 	lv := buildPage(flagRoot|flagLeaf|flagLongValue, 0, [][]byte{
-		lvLeafKV(pageKey, u32le(uint32(len(blob)))), // header: total size
+		lvLeafKV(pageKey, append(u32le(1), u32le(uint32(len(blob)))...)), // LVROOT: references, size
 		lvLeafKV(segKey(0), blob[:400]),
 		lvLeafKV(segKey(400), blob[400:]),
 	})
