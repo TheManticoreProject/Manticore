@@ -45,7 +45,8 @@ type Session struct {
 	// after explicitly selecting NTLM as the alternative mechanism.
 	ntlmFallback []asn1.ObjectIdentifier
 
-	trees map[uint32]*Tree
+	trees  map[uint32]*Tree
+	shared *multichannelSession
 }
 
 // identity is what an authentication established.
@@ -59,13 +60,13 @@ type identity struct {
 func (c *Connection) sessionSetup(r *request, resp *response) nt_status.NT_STATUS {
 	req := r.command.(*commands.SessionSetupRequest)
 	if req.Flags&commands.SMB2_SESSION_FLAG_BINDING != 0 {
-		return nt_status.NT_STATUS_REQUEST_NOT_ACCEPTED
+		return c.bindChannel(r, resp, req)
 	}
 
 	session := c.sessions[r.header.SessionId]
 	switch {
 	case r.header.SessionId == 0:
-		if len(c.sessions) >= c.server.config.MaxSessionsPerConnection {
+		if !c.hasSessionSlot() {
 			return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 		}
 		session = &Session{id: c.server.newSessionID(), preauthHash: c.preauthHash, trees: make(map[uint32]*Tree)}
@@ -95,8 +96,11 @@ func (c *Connection) sessionSetup(r *request, resp *response) nt_status.NT_STATU
 		return status
 	case nt_status.NT_STATUS_SUCCESS:
 		if status = c.establish(session, req, who, setup); status.IsSuccess() {
-			resp.sign = true
-			return status
+			if c.registerMultichannelSession(session) {
+				resp.sign = true
+				return status
+			}
+			status = nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 		}
 	}
 	delete(c.sessions, session.id)
@@ -273,10 +277,15 @@ func (c *Connection) establish(session *Session, req *commands.SessionSetupReque
 
 // logoff answers LOGOFF, releasing everything the session holds.
 func (c *Connection) logoff(r *request, resp *response) nt_status.NT_STATUS {
+	resp.signingKey = c.signingKey(r.session)
 	for _, tree := range r.session.trees {
 		c.disconnectTree(r.session, tree)
 	}
 	delete(c.sessions, r.session.id)
+	if shared := r.session.shared; shared != nil {
+		c.unregisterMultichannelSession(r.session)
+		delete(c.channelSigningKeys, r.session.id)
+	}
 	resp.command = commands.NewLogoffResponse()
 	return nt_status.NT_STATUS_SUCCESS
 }

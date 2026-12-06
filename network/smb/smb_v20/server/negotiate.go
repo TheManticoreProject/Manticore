@@ -167,6 +167,11 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	if security.IsSMB3(revision) && c.server.hasDirectoryLeasing() {
 		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_DIRECTORY_LEASING
 	}
+	if security.IsSMB3(revision) && c.server.config.EnableMultiChannel {
+		if _, netbios := c.transport.(*nbt.NBTTransport); !netbios {
+			c.capabilities |= capabilities.SMB2_GLOBAL_CAP_MULTI_CHANNEL
+		}
+	}
 
 	maxRead := c.negotiatedReadLimit()
 	maxWrite := c.negotiatedWriteLimit()

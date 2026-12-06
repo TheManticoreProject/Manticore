@@ -124,7 +124,7 @@ func (f *fileByteRangeLocks) locksIntersectAllocation(open *Open) bool {
 }
 
 func (f *fileByteRangeLocks) acquire(c *Connection, open *Open, elements []commands.LockElement) nt_status.NT_STATUS {
-	if len(elements) > c.server.config.MaxLocksPerConnection-c.locksHeld {
+	if !c.adjustLockCount(open, len(elements)) {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 	}
 	f.mutex.Lock()
@@ -138,12 +138,12 @@ func (f *fileByteRangeLocks) acquire(c *Connection, open *Open, elements []comma
 		if conflictsWithByteRange(ranges, open, bytes, exclusive, true) {
 			// A conflict rolls back only the locks from this request.
 			clear(ranges[before:])
+			c.adjustLockCount(open, -len(elements))
 			return nt_status.NT_STATUS_LOCK_NOT_GRANTED
 		}
 		ranges = append(ranges, heldByteRange{bytes: bytes, exclusive: exclusive, owner: open})
 	}
 	f.held = ranges
-	c.locksHeld += len(elements)
 	return nt_status.NT_STATUS_SUCCESS
 }
 
@@ -166,7 +166,7 @@ func (f *fileByteRangeLocks) unlock(c *Connection, open *Open, elements []comman
 			break
 		}
 		ranges = slices.Delete(ranges, index, index+1)
-		c.locksHeld--
+		c.adjustLockCount(open, -1)
 	}
 	// A failure does not roll back preceding unlocks.
 	released := len(f.held) != len(ranges)
@@ -183,7 +183,7 @@ func (t *byteRangeLocks) closeOpen(c *Connection, open *Open) {
 	before := len(f.held)
 	f.held = slices.DeleteFunc(f.held, func(current heldByteRange) bool { return current.owner == open })
 	released := before - len(f.held)
-	c.locksHeld -= released
+	c.adjustLockCount(open, -released)
 	if released != 0 {
 		f.grantPending(c.server.oplocks)
 	}

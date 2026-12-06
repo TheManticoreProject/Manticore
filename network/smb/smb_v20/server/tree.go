@@ -134,8 +134,13 @@ func (c *Connection) treeConnect(r *request, resp *response) nt_status.NT_STATUS
 		answer.ShareFlags |= commands.SMB2_SHAREFLAG_ENCRYPT_DATA
 	}
 
-	c.nextTreeID++
-	tree.id = c.nextTreeID
+	if shared := r.session.shared; shared != nil {
+		shared.nextTreeID++
+		tree.id = shared.nextTreeID
+	} else {
+		c.nextTreeID++
+		tree.id = c.nextTreeID
+	}
 	r.session.trees[tree.id] = tree
 	r.header.TreeId = tree.id
 	resp.command = answer
@@ -151,7 +156,7 @@ func (c *Connection) treeDisconnect(r *request, resp *response) nt_status.NT_STA
 
 // disconnectTree closes the handles opened through a tree and forgets it.
 func (c *Connection) disconnectTree(session *Session, tree *Tree) {
-	for _, open := range c.opens {
+	for _, open := range c.opensFor(session) {
 		if open.tree == tree {
 			c.closeOpen(open)
 		}

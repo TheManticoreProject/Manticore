@@ -34,6 +34,9 @@ func (p *pendingByteRangeLock) finish(status nt_status.NT_STATUS) {
 }
 
 func (c *Connection) waitForByteRange(r *request, resp *response, open *Open, element commands.LockElement) nt_status.NT_STATUS {
+	if !c.adjustLockCount(open, 1) {
+		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
+	}
 	for id, previous := range c.pendingLocks {
 		if previous.completed() {
 			delete(c.pendingLocks, id)
@@ -49,7 +52,6 @@ func (c *Connection) waitForByteRange(r *request, resp *response, open *Open, el
 		},
 		done: make(chan struct{}),
 	}
-	c.locksHeld++
 	c.pendingLocks[p.asyncID] = p
 
 	file := open.byteLocks
@@ -111,7 +113,7 @@ func (c *Connection) cancelByteRangeLock(p *pendingByteRangeLock, status nt_stat
 	defer file.mutex.Unlock()
 	if index := slices.Index(file.pending, p); index >= 0 {
 		file.pending = slices.Delete(file.pending, index, index+1)
-		c.locksHeld--
+		c.adjustLockCount(p.lock.owner, -1)
 		p.finish(status)
 	}
 	delete(c.pendingLocks, p.asyncID)
@@ -126,6 +128,20 @@ func (c *Connection) cancelByteRangeLocks(h *header.Header, session *Session) {
 }
 
 func (c *Connection) closePendingByteRangeLocks(open *Open) {
+	if open.session != nil && open.session.shared != nil {
+		file := open.byteLocks
+		file.mutex.Lock()
+		defer file.mutex.Unlock()
+		file.pending = slices.DeleteFunc(file.pending, func(p *pendingByteRangeLock) bool {
+			if p.lock.owner != open {
+				return false
+			}
+			c.adjustLockCount(open, -1)
+			p.finish(nt_status.NT_STATUS_RANGE_NOT_LOCKED)
+			return true
+		})
+		return
+	}
 	for _, p := range c.pendingLocks {
 		if p.lock.owner == open {
 			c.cancelByteRangeLock(p, nt_status.NT_STATUS_RANGE_NOT_LOCKED)

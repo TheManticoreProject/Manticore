@@ -361,7 +361,11 @@ func (b oplockBreak) send() {
 			case <-grant.visible:
 				ready <- grant
 			case <-grant.conn.done:
-				ready <- nil
+				if grant.isVisible() {
+					ready <- grant
+				} else {
+					ready <- nil
+				}
 			case <-stop:
 			}
 		}()
@@ -434,16 +438,13 @@ func (c *Connection) acknowledgeBreak(r *request, _ *response) nt_status.NT_STAT
 
 // notify sends the server-initiated break: an oplock or lease falls to none.
 func (g *oplockGrant) notify(epoch uint16) bool {
-	select {
-	case <-g.conn.done:
-		return false
-	default:
-	}
 	// The holder needs the CREATE response before it can process this break.
 	select {
 	case <-g.visible:
 	case <-g.conn.done:
-		return false
+		if !g.isVisible() {
+			return false
+		}
 	}
 	var body command_interface.CommandInterface
 	if g.lease != nil {
@@ -469,14 +470,45 @@ func (g *oplockGrant) notify(epoch uint16) bool {
 	m.Header.Flags = flags.SMB2_FLAGS_SERVER_TO_REDIR
 	m.SetCommand(body)
 	frame, err := m.Marshal()
-	if err == nil && g.session.encryptData {
-		frame, err = security.Encrypt(g.conn.cipher, g.session.encryptionKey, g.session.id, g.session.nonce.Add(1), frame)
+	if err != nil {
+		return false
+	}
+	if g.sendNotification(g.conn, frame) {
+		return true
+	}
+	if shared := g.session.shared; shared != nil {
+		shared.mutex.Lock()
+		alternates := make([]*Connection, 0, len(shared.channels))
+		for conn := range shared.channels {
+			if conn != g.conn {
+				alternates = append(alternates, conn)
+			}
+		}
+		shared.mutex.Unlock()
+		for _, conn := range alternates {
+			if g.sendNotification(conn, frame) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (g *oplockGrant) sendNotification(conn *Connection, frame []byte) bool {
+	select {
+	case <-conn.done:
+		return false
+	default:
+	}
+	var err error
+	if g.session.encryptData {
+		frame, err = security.Encrypt(conn.cipher, g.session.encryptionKey, g.session.id, g.session.nonce.Add(1), frame)
 	}
 	if err == nil {
-		err = g.conn.send(frame)
+		err = conn.send(frame)
 	}
 	if err != nil {
-		logger.Debugf("SMB2 server: failed to send a break to %s: %v", g.conn.remote, err)
+		logger.Debugf("SMB2 server: failed to send a break to %s: %v", conn.remote, err)
 	}
 	return err == nil
 }

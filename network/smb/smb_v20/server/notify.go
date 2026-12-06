@@ -23,6 +23,7 @@ type pendingNotify struct {
 	asyncID   uint64
 	messageID uint64
 	session   *Session
+	conn      *Connection
 	once      sync.Once
 	stopped   chan struct{}
 	reply     func(nt_status.NT_STATUS, command_interface.CommandInterface)
@@ -79,18 +80,34 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 	}
 
 	c.nextAsyncID++
+	interimSent := make(chan struct{})
+	reply := c.asyncReplier(r, c.nextAsyncID)
+	if r.session.shared != nil {
+		send := reply
+		reply = func(status nt_status.NT_STATUS, body command_interface.CommandInterface) {
+			// Another channel can close the open before this transport sends
+			// STATUS_PENDING. Queue its completion without blocking that close.
+			go func() {
+				select {
+				case <-interimSent:
+					send(status, body)
+				case <-c.done:
+				}
+			}()
+		}
+	}
 	p := &pendingNotify{
 		asyncID:   c.nextAsyncID,
 		messageID: r.header.MessageId,
 		session:   r.session,
+		conn:      c,
 		stopped:   make(chan struct{}),
-		reply:     c.asyncReplier(r, c.nextAsyncID),
+		reply:     reply,
 	}
 	c.trackNotify(open, p)
 
 	// The final response must not overtake the interim one (MS-SMB2 3.3.4.2), so
 	// the watch only starts reporting once the interim response is on the wire.
-	interimSent := make(chan struct{})
 	resp.onSent = func([]byte) { close(interimSent) }
 
 	go func() {
@@ -139,7 +156,9 @@ func (c *Connection) trackNotify(open *Open, p *pendingNotify) {
 	kept := open.notifies[:0]
 	for _, other := range open.notifies {
 		if other.finished() {
-			delete(c.notifies, other.asyncID)
+			if other.conn == c {
+				delete(c.notifies, other.asyncID)
+			}
 		} else {
 			kept = append(kept, other)
 		}
@@ -177,7 +196,9 @@ func (c *Connection) cancel(h *header.Header, session *Session) {
 // cleanupNotifies completes the requests pending on a handle being closed.
 func (c *Connection) cleanupNotifies(open *Open) {
 	for _, p := range open.notifies {
-		delete(c.notifies, p.asyncID)
+		if p.conn == c {
+			delete(c.notifies, p.asyncID)
+		}
 		p.finish(nt_status.NT_STATUS_NOTIFY_CLEANUP, commands.NewChangeNotifyResponse())
 	}
 	open.notifies = nil
@@ -190,12 +211,18 @@ func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_
 	session, messageID, charge := r.session, r.header.MessageId, r.header.CreditCharge
 	command := r.header.Command
 	sign := r.header.Flags.IsSigned() || session.signingRequired
+	key := c.signingKey(session)
 	var encryptedBy *Session
 	if r.encrypted {
 		encryptedBy = session
 	}
 
 	return func(status nt_status.NT_STATUS, body command_interface.CommandInterface) {
+		select {
+		case <-c.done:
+			return
+		default:
+		}
 		logger.Debugf("SMB2 server: %s %s %d completed with %s", c.remote, command, asyncID, status)
 		if body == nil {
 			body = commands.NewErrorResponse(command)
@@ -209,7 +236,7 @@ func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_
 		h.SessionId = session.id
 		h.CreditCharge = charge
 
-		resp := &response{header: h, command: body, session: session, sign: sign}
+		resp := &response{header: h, command: body, session: session, sign: sign, signingKey: key}
 		if err := c.sendResponses([]*response{resp}, encryptedBy); err != nil {
 			logger.Debugf("SMB2 server: failed to complete %s for %s: %v", command, c.remote, err)
 		}
