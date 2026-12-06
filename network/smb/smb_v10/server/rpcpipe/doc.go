@@ -24,10 +24,8 @@
 //
 // # What is served
 //
-// srvsvc NetrShareEnum at information levels 0 and 1, which is the call a client
-// makes to list shares — "net view", "smbclient -L" and Explorer's network
-// browser all arrive through it — and wkssvc NetrWkstaGetInfo at levels 100 and
-// 101, which is what a client asks to identify the host.
+// srvsvc NetrShareEnum and NetrShareGetInfo at information levels 0 and 1, and
+// wkssvc NetrWkstaGetInfo at levels 100 and 101.
 //
 // The shares reported are the server's own when the Handler was built with
 // ForServer, read on each call, so a share added with AddShare afterwards appears
