@@ -75,10 +75,11 @@ func dataRecord(fixedNum uint32, varText string, tagBlob []byte, tagText string)
 	tagTextBytes := utf16leBytes(tagText)
 
 	ddh := []byte{1, 128}          // LastFixedSize=1, LastVariableDataType=128
-	ddh = append(ddh, u16le(8)...) // VariableSizeOffset = 4 (ddh) + 4 (fixed) = 8
+	ddh = append(ddh, u16le(9)...) // header, fixed column, then NULL bitmap
 
 	out := append([]byte(nil), ddh...)
 	out = append(out, u32le(fixedNum)...)      // fixed col 1
+	out = append(out, 0)                       // fixed col 1 is present
 	out = append(out, u16le(len(varBytes))...) // variable-size array (1 entry)
 	out = append(out, varBytes...)             // variable col 128 value
 
@@ -251,9 +252,10 @@ func catalogLongValue(objid, lvPage uint32, name string) []byte {
 // is a long-value reference (flag 0x04) carrying the 4-byte little-endian LID.
 func lvRefRecord(fixedNum uint32, lidLE []byte) []byte {
 	ddh := []byte{1, 127}          // LastFixedSize=1, LastVariableDataType=127 (no variable)
-	ddh = append(ddh, u16le(8)...) // VariableSizeOffset = 4 (ddh) + 4 (fixed) = 8 -> taggedBase
+	ddh = append(ddh, u16le(9)...) // header, fixed column, then NULL bitmap
 	out := append([]byte(nil), ddh...)
 	out = append(out, u32le(fixedNum)...) // fixed col 1
+	out = append(out, 0)                  // fixed col 1 is present
 	// tagged array: one entry (id 256), offset 4 (after the 4-byte array), flag bit set.
 	out = append(out, u16le(256)...)
 	out = append(out, u16le(4|0x4000)...) // 0x4000 => per-item flag byte present
@@ -339,5 +341,38 @@ func TestESELongValue(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Errorf("BigBlob reassembled to %d bytes, want %d (equal=%v)", len(got), len(want), bytes.Equal(got, want))
+	}
+}
+
+func TestReadFixedColumnNullBitmap(t *testing.T) {
+	image := buildSampleEDB()
+	catalog := buildPage(flagRoot|flagLeaf, 0, [][]byte{
+		leaf(catalogTable(16, 5, "datatable")),
+		leaf(catalogColumn(16, 1, JetColtypLong, 4, 0, "NullNum")),
+		leaf(catalogColumn(16, 2, JetColtypLong, 4, 0, "PresentNum")),
+	})
+	record := []byte{2, 127, 13, 0, 123, 0, 0, 0, 42, 0, 0, 0, 1}
+	copy(image[5*edbPageSize:], catalog)
+	copy(image[6*edbPageSize:], buildPage(flagRoot|flagLeaf, 0, [][]byte{leaf(record)}))
+	db, err := OpenBytes(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbl, err := db.Table("datatable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := tbl.Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cursor.Next() {
+		t.Fatalf("missing row: %v", cursor.Err())
+	}
+	if v, ok := cursor.Row().Uint32("NullNum"); ok {
+		t.Errorf("NULL value returned as %d", v)
+	}
+	if v, ok := cursor.Row().Uint32("PresentNum"); !ok || v != 42 {
+		t.Errorf("present value = %d, %t; want 42, true", v, ok)
 	}
 }

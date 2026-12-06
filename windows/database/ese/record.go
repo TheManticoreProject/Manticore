@@ -2,6 +2,7 @@ package ese
 
 import (
 	"encoding/binary"
+	"fmt"
 	"unicode/utf16"
 )
 
@@ -96,6 +97,12 @@ func decodeRecord(t *Table, payload []byte) (*Row, error) {
 	lastFixed := uint32(payload[0])
 	lastVariable := payload[1]
 	variableSizeOffset := int(binary.LittleEndian.Uint16(payload[2:4]))
+	// ESE stores one NULL bit per fixed column at the end of the fixed area.
+	bitmapStart := variableSizeOffset - (int(lastFixed)+7)/8
+	if bitmapStart < dataDefinitionSize || variableSizeOffset > len(payload) {
+		return nil, fmt.Errorf("ese: invalid fixed-column bitmap extent")
+	}
+	nullBitmap := payload[bitmapStart:variableSizeOffset]
 
 	varCount := 0
 	if lastVariable > 127 {
@@ -112,9 +119,13 @@ func decodeRecord(t *Table, payload []byte) (*Row, error) {
 	for _, col := range t.columns {
 		id := col.ID
 		switch {
-		case id <= lastFixed:
+		case id > 0 && id <= lastFixed:
+			if uint64(col.SpaceUsage) > uint64(bitmapStart-fixedSizeOffset) {
+				return nil, fmt.Errorf("ese: fixed column %d exceeds fixed data", id)
+			}
 			end := fixedSizeOffset + int(col.SpaceUsage)
-			if fixedSizeOffset >= 0 && end <= len(payload) {
+			bit := id - 1
+			if nullBitmap[bit/8]&(1<<(bit%8)) == 0 {
 				values[id] = append([]byte(nil), payload[fixedSizeOffset:end]...)
 			}
 			fixedSizeOffset = end
