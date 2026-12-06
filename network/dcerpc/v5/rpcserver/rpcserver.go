@@ -338,6 +338,9 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 
 	// A bind starts a security exchange. An authenticated alter_context can
 	// only continue the matching, pending GSS exchange.
+	a.mutex.Lock()
+	previous := a.auth
+	a.mutex.Unlock()
 	var auth *authState
 	var challengeToken []byte
 	if header.AuthLength > 0 {
@@ -346,6 +349,8 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 			switch {
 			case trailer == nil:
 				err = fmt.Errorf("no security context can be negotiated here")
+			case !altering && previous != nil && trailer.AuthLevel < previous.authLevel:
+				err = fmt.Errorf("cannot reduce the authentication level on an existing association")
 			case (trailer.AuthType == pdu.AuthTypeGSSNegotiate || trailer.AuthType == pdu.AuthTypeGSSKerberos) &&
 				(int(header.FragLength) > len(request) ||
 					contextEnd != int(header.FragLength)-len(token)-pdu.SecTrailerSize-int(trailer.AuthPadLength)):
@@ -353,7 +358,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 			case altering:
 				auth, challengeToken, err = a.continueAuth(trailer, token)
 			default:
-				auth, challengeToken, err = a.dispatcher.startAuth(trailer, token)
+				auth, challengeToken, err = a.dispatcher.startAuth(trailer, token, header.PacketFlags)
 			}
 		}
 		if err != nil {
@@ -364,12 +369,8 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 			return a.bindNak(header.CallID, bindNakAuthenticationTypeNotRecognized)
 		}
 	}
-	// An association that negotiated security cannot be rebound without it:
-	// that would downgrade every later request to unverified.
-	a.mutex.Lock()
-	protected := a.auth != nil
-	a.mutex.Unlock()
-	if protected && auth == nil && !altering {
+	// A rebind must preserve authentication.
+	if previous != nil && !altering && auth == nil {
 		logger.Debugf("rpcserver: refusing an unauthenticated bind on an authenticated association")
 		return a.bindNak(header.CallID, bindNakAuthenticationTypeNotRecognized)
 	}
@@ -418,6 +419,17 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 			})
 			continue
 		}
+		existing := bound[context.ContextID]
+		if existing == nil && altering {
+			existing = a.serviceForContext(context.ContextID)
+		}
+		if existing != nil && !existing.AbstractSyntax().Equal(context.AbstractSyntax) {
+			results = append(results, pdu.PresentationResult{
+				Result: contextResultProviderRejection,
+				Reason: contextReasonAbstractSyntaxNotSupported,
+			})
+			continue
+		}
 
 		results = append(results, pdu.PresentationResult{
 			Result:         contextResultAcceptance,
@@ -437,7 +449,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	if !altering && !a.bindGroup(bind.AssocGroupID) {
 		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
 	}
-	xmit, recv := a.negotiate(bound, bind, altering, auth != nil)
+	xmit, recv := a.negotiate(bound, bind, altering, auth)
 
 	ack := &pdu.BindAck{
 		Header:       pdu.NewHeader(pdu.PacketTypeBindAck, pdu.PFCFirstFrag|pdu.PFCLastFrag, header.CallID),
@@ -457,7 +469,7 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	if auth != nil {
 		// Native NTLM already authenticates the full PDU at these levels.
 		// Acknowledge the eligible peer's offer as specified in MS-RPCE 3.3.1.5.2.2.
-		if auth.authLevel >= pdu.AuthLevelPktIntegrity && header.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
+		if !altering && auth.authLevel >= pdu.AuthLevelPktIntegrity && header.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
 			ack.Header.PacketFlags |= pdu.PFCSupportHeaderSign
 		}
 		ack.SecTrailer = pdu.SecTrailer{AuthType: auth.authType, AuthLevel: auth.authLevel, AuthContextID: auth.contextID}
@@ -536,6 +548,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	// A request in fragments is reassembled before any of it reaches a Service:
 	// a partial stub would be decoded as a whole one. Every fragment but the
 	// last is answered with nothing: the reply follows the whole request.
+	finalFragmentStart := 0
 	if !header.PacketFlags.Has(pdu.PFCFirstFrag) || !header.PacketFlags.Has(pdu.PFCLastFrag) {
 		stub, complete, status := a.reassemble(header, incoming)
 		if status != pdu.NCASStatusOK {
@@ -544,6 +557,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 		if !complete {
 			return nil, nil
 		}
+		finalFragmentStart = len(stub) - len(incoming.Stub)
 		incoming.Stub = stub
 	}
 
@@ -555,6 +569,14 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 		logger.Debugf("rpcserver: request on presentation context %d, which this association has not bound",
 			incoming.ContextID)
 		return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultContextMismatch, true)
+	}
+	if auth != nil && auth.kerberos != nil && auth.protectsMessages() {
+		stub, err := auth.verifyPresentation(incoming, service, finalFragmentStart)
+		if err != nil {
+			logger.Debugf("rpcserver: a signed verification trailer was refused: %v", err)
+			return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied, true)
+		}
+		incoming.Stub = stub
 	}
 
 	var stub []byte
@@ -671,7 +693,7 @@ func (a *Association) response(callID uint32, contextID uint16, stub []byte) ([]
 
 	budget := int(a.fragment()) - pdu.HeaderSize - responseBodyOverhead
 	if protect {
-		budget -= authOverhead
+		budget -= auth.authOverhead()
 	}
 	if budget < minFragmentStub {
 		budget = DefaultMaxFragment - pdu.HeaderSize - responseBodyOverhead
@@ -761,7 +783,7 @@ func (a *Association) bindNak(callID uint32, reason uint16) ([]byte, error) {
 // negotiate records accepted contexts and returns the server's transmit and
 // receive fragment limits. An alter_context adds contexts without changing
 // the limits, as specified by C706 §12.6.4.1.
-func (a *Association) negotiate(bound map[uint16]Service, bind *pdu.Bind, altering, authenticated bool) (xmit, recv uint16) {
+func (a *Association) negotiate(bound map[uint16]Service, bind *pdu.Bind, altering bool, auth *authState) (xmit, recv uint16) {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 
@@ -772,7 +794,7 @@ func (a *Association) negotiate(bound map[uint16]Service, bind *pdu.Bind, alteri
 		a.maxRecvFragment = negotiatedFragment(bind.MaxXmitFrag)
 		// Preserve the fallback for a reply size too small for the security
 		// trailer, signature and padding.
-		if authenticated && int(a.maxXmitFragment) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub+authOverhead {
+		if auth != nil && int(a.maxXmitFragment) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub+auth.authOverhead() {
 			a.maxXmitFragment = DefaultMaxFragment
 		}
 	}
