@@ -202,7 +202,7 @@ func (c *Connection) pipePeer(session *Session) string {
 // message. A read shorter than the message returns its first part with
 // STATUS_BUFFER_OVERFLOW, and the client reads the rest next.
 func (c *Connection) readPipe(open *Open, req *commands.ReadRequest, resp *response) nt_status.NT_STATUS {
-	if req.Length > c.server.config.MaxReadSize {
+	if req.Length > c.negotiatedIOLimit(c.server.config.MaxReadSize) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	chunk, continues := open.pipe.nextMessage(int(req.Length))
@@ -218,7 +218,7 @@ func (c *Connection) readPipe(open *Open, req *commands.ReadRequest, resp *respo
 // writePipe answers a WRITE on a pipe handle by handing the data to the session
 // as one message. Its answer is kept on the handle for the reads that follow.
 func (c *Connection) writePipe(open *Open, req *commands.WriteRequest, resp *response) nt_status.NT_STATUS {
-	if uint32(len(req.Data)) > c.server.config.MaxWriteSize {
+	if uint32(len(req.Data)) > c.negotiatedIOLimit(c.server.config.MaxWriteSize) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	if len(req.Data) > 0 {

@@ -394,14 +394,10 @@ func (c *Connection) read(r *request, resp *response) nt_status.NT_STATUS {
 	}
 	// A multi-credit connection pays one credit per 64 KiB read (MS-SMB2
 	// 3.3.5.2.5); one without LARGE_MTU was offered 64 KiB at most.
-	limit := c.server.config.MaxReadSize
-	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
-		if uint64(max(r.header.CreditCharge, 1))<<16 < uint64(req.Length) {
-			return nt_status.NT_STATUS_INVALID_PARAMETER
-		}
-	} else {
-		limit = min(limit, 1<<16)
+	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) && uint64(max(r.header.CreditCharge, 1))<<16 < uint64(req.Length) {
+		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
+	limit := c.negotiatedIOLimit(c.server.config.MaxReadSize)
 	if req.Length > limit || req.Offset > uint64(math.MaxInt64)-uint64(req.Length) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
@@ -446,7 +442,7 @@ func (c *Connection) write(r *request, resp *response) nt_status.NT_STATUS {
 	if open.isDir {
 		return nt_status.NT_STATUS_INVALID_DEVICE_REQUEST
 	}
-	if uint32(len(req.Data)) > c.server.config.MaxWriteSize ||
+	if uint32(len(req.Data)) > c.negotiatedIOLimit(c.server.config.MaxWriteSize) ||
 		req.Offset > uint64(math.MaxInt64)-uint64(len(req.Data)) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
