@@ -23,7 +23,8 @@
 //
 // Oplocks are granted at level II and leases with read caching only. Byte-range
 // locks inside a file's allocation prevent new grants and break incompatible
-// grants, as do changes through other handles.
+// grants, as do changes through other handles. These breaks do not wait for
+// acknowledgments. Unsolicited acknowledgments return a protocol error.
 //
 // A Handler chain runs before the built-in dispatch, as in the SMB1 server, so a
 // caller can observe or answer any request — CaptureHandler uses it to harvest

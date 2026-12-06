@@ -303,8 +303,15 @@ func (c *Connection) decodeRequest(data []byte, encrypted bool) (*request, int, 
 	}
 
 	r := &request{header: h, raw: data[:end], encrypted: encrypted}
+	body := r.raw[header.SMB2_HEADER_SIZE:]
 	if command, err := commands.CreateRequestCommand(h.Command); err == nil {
-		if _, err := command.Unmarshal(r.raw[header.SMB2_HEADER_SIZE:]); err == nil {
+		// MS-SMB2 3.3.5.22 selects the 36-byte lease form once SMB 2.1 or
+		// later is negotiated. SMB 2.0.2 uses the classic FileId layout.
+		if h.Command == codes.SMB2_OPLOCK_BREAK && len(body) >= 2 &&
+			binary.LittleEndian.Uint16(body) == commands.LeaseBreakAckStructureSize && c.dialect != dialects.SMB2_DIALECT_2_0_2 {
+			command = commands.NewLeaseBreakAckRequest()
+		}
+		if _, err := command.Unmarshal(body); err == nil {
 			r.command = command
 		}
 	}

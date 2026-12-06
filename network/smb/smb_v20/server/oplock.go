@@ -13,6 +13,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header/flags"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
+	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
 )
 
 // Only level II oplocks and read leases are granted: they let a client cache
@@ -23,8 +24,9 @@ import (
 // oplockTable holds open files' oplocks and leases across connections. A lease
 // keeps its state and epoch as long as it has an open, even after a break.
 type oplockTable struct {
-	mutex  sync.Mutex
-	grants map[*fileByteRangeLocks]map[*Open]*oplockGrant
+	mutex      sync.Mutex
+	grants     map[*fileByteRangeLocks]map[*Open]*oplockGrant
+	leaseOpens map[leaseIdentity]int
 }
 
 // oplockGrant associates an open with a level II oplock or a read lease.
@@ -51,7 +53,10 @@ type readLease struct {
 }
 
 func newOplockTable() *oplockTable {
-	return &oplockTable{grants: make(map[*fileByteRangeLocks]map[*Open]*oplockGrant)}
+	return &oplockTable{
+		grants:     make(map[*fileByteRangeLocks]map[*Open]*oplockGrant),
+		leaseOpens: make(map[leaseIdentity]int),
+	}
 }
 
 // grant answers a CREATE's oplock or lease request, returning the level and the
@@ -119,6 +124,9 @@ func (t *oplockTable) grant(c *Connection, open *Open, requestedLevel uint8, req
 	if grants == nil {
 		grants = make(map[*Open]*oplockGrant)
 		t.grants[file] = grants
+	}
+	if g.lease != nil {
+		t.leaseOpens[g.lease.identity]++
 	}
 	g.visible = make(chan struct{})
 	resp.onSent = func([]byte) { close(g.visible) }
@@ -232,9 +240,47 @@ func (t *oplockTable) release(open *Open) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
 	key := open.byteLocks
+	if g := t.grants[key][open]; g != nil && g.lease != nil {
+		identity := g.lease.identity
+		if t.leaseOpens[identity] == 1 {
+			delete(t.leaseOpens, identity)
+		} else {
+			t.leaseOpens[identity]--
+		}
+	}
 	delete(t.grants[key], open)
 	if len(t.grants[key]) == 0 {
 		delete(t.grants, key)
+	}
+}
+
+// acknowledgeBreak validates the open or lease according to MS-SMB2 3.3.5.22.
+// Level II and read-only breaks complete as soon as the server initiates them,
+// so there is no outstanding break to acknowledge.
+func (c *Connection) acknowledgeBreak(r *request, _ *response) nt_status.NT_STATUS {
+	switch ack := r.command.(type) {
+	case *commands.OplockBreakRequest:
+		legacyLeaseSize := c.dialect == dialects.SMB2_DIALECT_2_0_2 && ack.StructureSize == commands.LeaseBreakAckStructureSize
+		if ack.StructureSize != commands.OplockBreakRequestStructureSize && !legacyLeaseSize {
+			return nt_status.NT_STATUS_INVALID_PARAMETER
+		}
+		open := c.lookupOpen(r, ack.FileId)
+		if open == nil {
+			return nt_status.NT_STATUS_FILE_CLOSED
+		}
+		r.fileID = open.fileID()
+		return nt_status.NT_STATUS_INVALID_DEVICE_STATE
+	case *commands.LeaseBreakAckRequest:
+		table := c.server.oplocks
+		table.mutex.Lock()
+		known := table.leaseOpens[leaseIdentity{client: c.clientGUID, key: ack.LeaseKey}] != 0
+		table.mutex.Unlock()
+		if !known {
+			return nt_status.NT_STATUS_OBJECT_NAME_NOT_FOUND
+		}
+		return nt_status.NT_STATUS_UNSUCCESSFUL
+	default:
+		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 }
 
