@@ -351,7 +351,8 @@ func (c *Connection) process(r, previous *request, previousStatus nt_status.NT_S
 	}
 	resp.sign = resp.sign || h.Flags.IsSigned() || (r.session != nil && r.session.signingRequired)
 
-	if resp.command == nil || (!status.IsSuccess() && !carriesBody(status)) {
+	_, hasErrorBody := resp.command.(*commands.ErrorResponse)
+	if resp.command == nil || (!status.IsSuccess() && !carriesBody(status) && !hasErrorBody) {
 		resp.command = commands.NewErrorResponse(h.Command)
 	}
 	// Warnings such as STATUS_NO_MORE_FILES are normal outcomes, not refusals.
