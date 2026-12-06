@@ -42,14 +42,19 @@
 // client's AUTH3 carries the AUTHENTICATE, which is verified against
 // NTLMAuth.CredentialLookup, and at the packet levels every request fragment is
 // verified (and at privacy decrypted) and every response fragment signed (and
-// sealed). A request on an association whose AUTH3 failed, or one without a
-// valid verifier at a packet level, is faulted with nca_s_fault_access_denied.
-// The call level (3) is refused, as is privacy without 128-bit keys. An
-// association that negotiated security cannot be rebound without it. SPNEGO
-// (auth_type 9) and Kerberos binds are still refused with a bind_nak, and an
-// alter_context carrying a verifier is faulted: it does not renegotiate
-// security. An authenticated association's PDUs are processed one at a time,
-// since its security context advances with every PDU in wire order.
+// sealed). Setting NTLMAuth.AllowSPNEGONTLM also enables RPC_C_AUTHN_GSS_NEGOTIATE
+// (auth_type 9) with NTLM. The server verifies credentials locally, checks the
+// mechanism-list MIC when required, and continues the bind with authenticated
+// alter_context PDUs carrying the same security context and protection level.
+// Protected NTLM calls use full-PDU signatures. Windows negotiates header
+// signing for integrity and privacy calls.
+//
+// Requests on an association with incomplete authentication or a bad verifier
+// are faulted with nca_s_fault_access_denied. The call level (3) is refused, as
+// is privacy without 128-bit keys. An association that negotiated security
+// cannot be rebound without it. An authenticated association's PDUs are
+// processed one at a time, since its security context advances with every PDU
+// in wire order.
 //
 // A request arriving in fragments is reassembled before the Service sees it, up
 // to MaxRequestStub bytes. The association does not multiplex calls, so one
