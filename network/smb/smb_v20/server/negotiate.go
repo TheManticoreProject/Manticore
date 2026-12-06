@@ -14,6 +14,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/securitymode"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
@@ -164,7 +165,7 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_ENCRYPTION
 	}
 
-	maxRead := c.negotiatedIOLimit(config.MaxReadSize)
+	maxRead := c.negotiatedReadLimit()
 	maxWrite := c.negotiatedIOLimit(config.MaxWriteSize)
 	c.maxTransactSize = max(maxRead, maxWrite)
 
@@ -182,13 +183,22 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	return resp
 }
 
-// negotiatedIOLimit is shared by NEGOTIATE and the handlers for the advertised
-// READ and WRITE limits, including on named pipes.
+// negotiatedIOLimit applies the connection's single-credit ceiling.
 func (c *Connection) negotiatedIOLimit(configured uint32) uint32 {
 	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
 		return configured
 	}
 	return min(configured, 1<<16)
+}
+
+// negotiatedReadLimit keeps the advertised maximum usable for disk and pipe
+// READs even when clients use a negotiated encryption cipher.
+func (c *Connection) negotiatedReadLimit() uint32 {
+	limit := c.transportFrameLimit() - header.SMB2_HEADER_SIZE - commands.ReadResponseFixedSize
+	if c.cipher != 0 {
+		limit -= security.TransformHeaderSize
+	}
+	return min(c.negotiatedIOLimit(c.server.config.MaxReadSize), uint32(limit))
 }
 
 // negotiateHint is the SPNEGO token listing the mechanisms the server accepts,
