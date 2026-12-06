@@ -10,6 +10,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
@@ -64,6 +65,9 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	switch req.InfoType {
 	case commands.SMB2_0_INFO_FILE:
 		class := infoclass.FileInformationClass(req.FileInfoClass)
+		if class == infoclass.FileNormalizedNameInformation {
+			return c.queryNormalizedName(open, req.OutputBufferLength, resp)
+		}
 		if class == infoclass.FileCompressionInformation {
 			if req.OutputBufferLength < fileCompressionInformationSize {
 				return nt_status.NT_STATUS_INFO_LENGTH_MISMATCH
@@ -226,6 +230,44 @@ func encodeFileCompressionInformation(open *Open) ([]byte, nt_status.NT_STATUS) 
 		return nil, nt_status.NT_STATUS_INTERNAL_ERROR
 	}
 	return encoded, nt_status.NT_STATUS_SUCCESS
+}
+
+func (c *Connection) queryNormalizedName(open *Open, outputLength uint32, resp *response) nt_status.NT_STATUS {
+	// FILE_NAME_INFORMATION requires space for its fixed native structure,
+	// even when the counted name itself is empty.
+	if outputLength < 8 {
+		return nt_status.NT_STATUS_INFO_LENGTH_MISMATCH
+	}
+	provider, ok := open.fs().(smb1.NormalizedNameProvider)
+	if c.dialect != dialects.SMB2_DIALECT_3_1_1 || !ok {
+		return nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+	name, err := provider.NormalizedName(open.currentPath(), open.file)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+	if err != nil {
+		return smb1.StatusForFSError(err)
+	}
+	// A provider must never return a host path or lexical traversal.
+	if canonical, err := smb1.ResolvePath(name); err != nil || canonical != name {
+		return nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+	nameBytes := utf16.EncodeUTF16LE(toWindowsPath(name))
+	encoded := append(binary.LittleEndian.AppendUint32(nil, uint32(len(nameBytes))), nameBytes...)
+	status := nt_status.NT_STATUS_SUCCESS
+	if uint64(len(encoded)) > uint64(outputLength) {
+		limit := int(outputLength &^ 1)
+		if last := binary.LittleEndian.Uint16(encoded[limit-2 : limit]); last >= 0xd800 && last <= 0xdbff {
+			limit -= 2
+		}
+		encoded = encoded[:limit]
+		status = nt_status.NT_STATUS_BUFFER_OVERFLOW
+	}
+	answer := commands.NewQueryInfoResponse()
+	answer.OutputBuffer = encoded
+	resp.command = answer
+	return status
 }
 
 // encodeVolumeInfo renders a file-system information class.

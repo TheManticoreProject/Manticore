@@ -240,6 +240,14 @@ type FileCompressionInformationProvider interface {
 	FileCompressionInformation(path string, file File) (informationlevels.SMB_QUERY_FILE_COMRESSION_INFO, error)
 }
 
+// NormalizedNameProvider returns the open's canonical name relative to the
+// share root, using forward slashes and the backing store's exact casing.
+// The share root is the empty name. A backend can return errors.ErrUnsupported
+// if it cannot determine a canonical name.
+type NormalizedNameProvider interface {
+	NormalizedName(path string, file File) (string, error)
+}
+
 // FileSystem is the storage behind a disk share.
 //
 // Every path reaching a FileSystem has already been resolved by the server:
