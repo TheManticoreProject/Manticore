@@ -331,7 +331,8 @@ func (c *Client) Query(ctx context.Context, name string, qtype llmnr_type.Type) 
 
 	// Overall budget for this query. The deadline is honored in addition to the
 	// caller's context, so whichever fires first ends the wait.
-	timeout := time.NewTimer(c.Timeout)
+	deadline := time.Now().Add(c.Timeout)
+	timeout := time.NewTimer(time.Until(deadline))
 	defer timeout.Stop()
 
 	// RFC 4795 §2.7: "the transmission of each LLMNR query and response SHOULD
@@ -369,7 +370,13 @@ func (c *Client) Query(ctx context.Context, name string, qtype llmnr_type.Type) 
 			// than failing the query outright, so the records that did fit are
 			// still available to the caller.
 			if resp.msg.Header.Flags.IsTruncation() {
-				if full, err := c.queryTCP(ctx, resp.from, encoded, msg.Header.Identifier, pq); err == nil {
+				tcpCtx, cancel := context.WithDeadline(ctx, deadline)
+				full, err := c.queryTCP(tcpCtx, resp.from, encoded, msg.Header.Identifier, pq)
+				cancel()
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if err == nil {
 					return full, nil
 				}
 			}
@@ -396,10 +403,10 @@ func (c *Client) transmit(encoded []byte) error {
 // length prefix (RFC 1035 §4.2.2), reads the length-prefixed full response, and
 // validates it exactly as the UDP read loop does before returning it: it must be
 // a response, echo the query's transaction ID, and answer the question that was
-// asked. The caller's context and the client timeout bound the dial and the I/O.
+// asked. The query context bounds the dial and the I/O.
 //
 // Parameters:
-//   - ctx: the caller's context; its deadline (if any) bounds the TCP exchange.
+//   - ctx: the caller's context; its cancellation and deadline bound the exchange.
 //   - from: the unicast source address of the truncated UDP response.
 //   - encoded: the exact query bytes that were sent over UDP.
 //   - identifier: the query's transaction ID, used to reject a mismatched reply.
@@ -418,20 +425,16 @@ func (c *Client) queryTCP(ctx context.Context, from *net.UDPAddr, encoded []byte
 	}
 	raddr := &net.TCPAddr{IP: from.IP, Port: port, Zone: from.Zone}
 
-	dialer := net.Dialer{Timeout: c.Timeout}
+	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, "tcp", raddr.String())
 	if err != nil {
 		return nil, fmt.Errorf("failed to dial responder over TCP: %w", err)
 	}
 	defer conn.Close()
 
-	// Bound the TCP exchange by the context deadline when present, otherwise by
-	// the client timeout, so a stalled responder cannot hang the query.
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(c.Timeout))
-	}
+	// DialContext stops observing ctx after a successful dial.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	if err := message.WriteTCPMessage(conn, encoded); err != nil {
 		return nil, fmt.Errorf("failed to send TCP query: %w", err)

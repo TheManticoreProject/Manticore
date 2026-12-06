@@ -1125,3 +1125,75 @@ func TestClientQueryInvalidName(t *testing.T) {
 		t.Error("Query() error = nil, want validation error for over-long label")
 	}
 }
+
+func TestClientTCPFallbackHonorsQueryLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		clientTimeout time.Duration
+		callerTimeout time.Duration
+		udpDelay      time.Duration
+		cancelOnTCP   bool
+		wantErr       error
+	}{
+		{"caller cancellation", 2 * time.Second, 2 * time.Second, 0, true, context.Canceled},
+		{"caller deadline", 2 * time.Second, 300 * time.Millisecond, 0, false, context.DeadlineExceeded},
+		{"overall timeout", 500 * time.Millisecond, 2 * time.Second, 350 * time.Millisecond, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			defer close(release)
+			port, stopTCP := startTCPResponder(t, func([]byte) []byte {
+				close(entered)
+				<-release
+				return nil
+			})
+			defer stopTCP()
+			addr, stopUDP := startResponder(t, func(query []byte, _ *net.UDPAddr) []byte {
+				time.Sleep(tc.udpDelay)
+				return truncatedAnswer(query)
+			})
+			defer stopUDP()
+			c, err := NewClient()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			c.dest, c.tcpPort, c.jitterInterval = addr, port, 0
+			c.Timeout, c.retransmitInterval = tc.clientTimeout, 2*time.Second
+
+			ctx, cancel := context.WithTimeout(context.Background(), tc.callerTimeout)
+			defer cancel()
+			type outcome struct {
+				reply *message.Message
+				err   error
+			}
+			result := make(chan outcome, 1)
+			limit := time.NewTimer(725 * time.Millisecond)
+			defer limit.Stop()
+			go func() {
+				reply, err := c.Query(ctx, "host.local", llmnr_type.TypeA)
+				result <- outcome{reply, err}
+			}()
+			select {
+			case <-entered:
+			case <-limit.C:
+				t.Fatal("no TCP retry")
+			}
+			if tc.cancelOnTCP {
+				cancel()
+			}
+			select {
+			case got := <-result:
+				if tc.wantErr != nil {
+					if got.reply != nil || !errors.Is(got.err, tc.wantErr) {
+						t.Fatalf("reply = %v, error = %v; want %v", got.reply, got.err, tc.wantErr)
+					}
+				} else if got.err != nil || got.reply == nil || !got.reply.Header.Flags.IsTruncation() {
+					t.Fatalf("reply = %v, error = %v; want truncated UDP answer at the client timeout", got.reply, got.err)
+				}
+			case <-limit.C:
+				t.Fatal("TCP retry outlasted the query limit")
+			}
+		})
+	}
+}
