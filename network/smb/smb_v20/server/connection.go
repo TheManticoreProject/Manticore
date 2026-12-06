@@ -491,13 +491,17 @@ func (c *Connection) responseHeader(r *request, resp *response, status nt_status
 	return h
 }
 
+func (c *Connection) transportFrameLimit() int {
+	if _, netbios := c.transport.(*nbt.NBTTransport); netbios {
+		return nbt.MaxSessionMessageLength
+	}
+	return tcp.MaxDirectTCPFrameLength
+}
+
 // sendResponses groups successive responses within the active transport's
 // frame limit (MS-SMB2 3.3.4.1.3).
 func (c *Connection) sendResponses(responses []*response, encryptedBy *Session) error {
-	limit := tcp.MaxDirectTCPFrameLength
-	if _, netbios := c.transport.(*nbt.NBTTransport); netbios {
-		limit = nbt.MaxSessionMessageLength
-	}
+	limit := c.transportFrameLimit()
 	if encryptedBy != nil {
 		limit -= security.TransformHeaderSize
 	}

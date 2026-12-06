@@ -397,7 +397,7 @@ func (c *Connection) read(r *request, resp *response) nt_status.NT_STATUS {
 	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) && uint64(max(r.header.CreditCharge, 1))<<16 < uint64(req.Length) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
-	limit := c.negotiatedIOLimit(c.server.config.MaxReadSize)
+	limit := c.negotiatedReadLimit()
 	if req.Length > limit || req.Offset > uint64(math.MaxInt64)-uint64(req.Length) {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}

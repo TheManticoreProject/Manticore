@@ -15,8 +15,8 @@ const (
 	// set for an SMB2 READ Response (16-byte fixed part + 1).
 	ReadResponseStructureSize = 17
 
-	// readResponseFixedSize is the size, in bytes, of the fixed portion of the body.
-	readResponseFixedSize = 16
+	// ReadResponseFixedSize is the number of bytes before the response's data.
+	ReadResponseFixedSize = 16
 )
 
 // ReadResponse is the SMB2 READ Response body, sent by the server with the data
@@ -49,10 +49,10 @@ func NewReadResponse() *ReadResponse {
 
 // Marshal serializes the READ Response body.
 func (c *ReadResponse) Marshal() ([]byte, error) {
-	buf := make([]byte, readResponseFixedSize)
+	buf := make([]byte, ReadResponseFixedSize)
 	binary.LittleEndian.PutUint16(buf[0:2], ReadResponseStructureSize)
 	if len(c.Data) > 0 {
-		buf[2] = byte(header.SMB2_HEADER_SIZE + readResponseFixedSize) // DataOffset
+		buf[2] = byte(header.SMB2_HEADER_SIZE + ReadResponseFixedSize) // DataOffset
 	}
 	buf[3] = byte(c.Reserved)
 	binary.LittleEndian.PutUint32(buf[4:8], uint32(len(c.Data)))
@@ -71,8 +71,8 @@ func (c *ReadResponse) Marshal() ([]byte, error) {
 
 // Unmarshal deserializes the READ Response body.
 func (c *ReadResponse) Unmarshal(data []byte) (int, error) {
-	if len(data) < readResponseFixedSize {
-		return 0, fmt.Errorf("data too short to unmarshal SMB2 READ Response: have %d bytes, need at least %d", len(data), readResponseFixedSize)
+	if len(data) < ReadResponseFixedSize {
+		return 0, fmt.Errorf("data too short to unmarshal SMB2 READ Response: have %d bytes, need at least %d", len(data), ReadResponseFixedSize)
 	}
 
 	c.StructureSize = binary.LittleEndian.Uint16(data[0:2])
@@ -82,10 +82,10 @@ func (c *ReadResponse) Unmarshal(data []byte) (int, error) {
 	c.DataRemaining = binary.LittleEndian.Uint32(data[8:12])
 	c.Flags = binary.LittleEndian.Uint32(data[12:16])
 
-	consumed := readResponseFixedSize
+	consumed := ReadResponseFixedSize
 	if dataLength > 0 {
 		start := dataOffset - header.SMB2_HEADER_SIZE
-		if start < readResponseFixedSize || dataLength > len(data)-start {
+		if start < ReadResponseFixedSize || dataLength > len(data)-start {
 			return 0, fmt.Errorf("SMB2 READ Response data out of bounds: offset %d length %d", dataOffset, dataLength)
 		}
 		c.Data = make([]byte, dataLength)
