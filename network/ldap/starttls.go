@@ -5,7 +5,6 @@ import (
 	"crypto/x509"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -75,7 +74,7 @@ func upgradeLDAPTLS(raw net.Conn, config *tls.Config) (*tls.Conn, error) {
 
 	// Read just the response, leaving subsequent bytes for the TLS handshake.
 	const maxStartTLSReply = 64 * 1024
-	response, err := ber.ReadPacket(io.LimitReader(raw, maxStartTLSReply))
+	response, err := readLDAPResponse(raw, maxStartTLSReply)
 	if err != nil {
 		return nil, fmt.Errorf("read StartTLS response: %w", err)
 	}
@@ -93,35 +92,9 @@ func upgradeLDAPTLS(raw net.Conn, config *tls.Config) (*tls.Conn, error) {
 }
 
 func checkStartTLSResponse(packet *ber.Packet, messageID int64) error {
-	const invalidResponse = "invalid LDAP StartTLS response"
-	sequence := ber.Identifier{ClassType: ber.ClassUniversal, TagType: ber.TypeConstructed, Tag: ber.TagSequence}
-	controls := ber.Identifier{ClassType: ber.ClassContext, TagType: ber.TypeConstructed, Tag: 0}
-	if packet.Identifier != sequence || len(packet.Children) < 2 || len(packet.Children) > 3 ||
-		len(packet.Children) == 3 && packet.Children[2].Identifier != controls {
-		return fmt.Errorf("%s envelope", invalidResponse)
-	}
-	integer := ber.Identifier{ClassType: ber.ClassUniversal, TagType: ber.TypePrimitive, Tag: ber.TagInteger}
-	id := packet.Children[0]
-	if value, ok := id.Value.(int64); id.Identifier != integer || !ok || value != messageID {
-		return fmt.Errorf("%s message ID", invalidResponse)
-	}
-	extended := ber.Identifier{ClassType: ber.ClassApplication, TagType: ber.TypeConstructed, Tag: ldap.ApplicationExtendedResponse}
-	result := packet.Children[1]
-	if result.Identifier != extended || len(result.Children) < 3 {
-		return fmt.Errorf("%s operation", invalidResponse)
-	}
-	codeField := result.Children[0]
-	code, ok := codeField.Value.(int64)
-	rawCode := codeField.ByteValue
-	// The BER decoder discards parse errors for ENUMERATED values. Success
-	// must be encoded as zero, never as an empty or overlong integer.
-	validEncoding := len(rawCode) >= 1 && len(rawCode) <= 3 &&
-		(len(rawCode) == 1 || rawCode[0] != 0 || rawCode[1]&0x80 != 0)
-	enumerated := ber.Identifier{ClassType: ber.ClassUniversal, TagType: ber.TypePrimitive, Tag: ber.TagEnumerated}
-	octets := ber.Identifier{ClassType: ber.ClassUniversal, TagType: ber.TypePrimitive, Tag: ber.TagOctetString}
-	if codeField.Identifier != enumerated || !ok || !validEncoding || code < 0 || code > math.MaxUint16 ||
-		result.Children[1].Identifier != octets || result.Children[2].Identifier != octets {
-		return fmt.Errorf("%s result", invalidResponse)
+	result, _, err := parseLDAPResponse(packet, messageID, ldap.ApplicationExtendedResponse, "LDAP StartTLS response")
+	if err != nil {
+		return err
 	}
 	if err := ldap.GetLDAPError(packet); err != nil {
 		return err
@@ -130,7 +103,7 @@ func checkStartTLSResponse(packet *ber.Packet, messageID int64) error {
 	name := ber.Identifier{ClassType: ber.ClassContext, TagType: ber.TypePrimitive, Tag: 10}
 	if len(result.Children) > 4 || len(result.Children) == 4 &&
 		(result.Children[3].Identifier != name || result.Children[3].Data.String() != startTLSOID) {
-		return fmt.Errorf("%s fields", invalidResponse)
+		return fmt.Errorf("invalid LDAP StartTLS response fields")
 	}
 	return nil
 }

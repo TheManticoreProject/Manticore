@@ -85,6 +85,12 @@ type KerberosProvider interface {
 	SessionKey() []byte
 }
 
+// NTLMFlags returns the flags carried by the last NTLM AUTHENTICATE message.
+// Call it after CreateAuthenticateTokenFromChallengeToken succeeds.
+func (ctx *AuthContext) NTLMFlags() flags.NegotiateFlags {
+	return ctx.authenticateFlags
+}
+
 // GetSessionKey returns the session key derived during authentication, or nil if
 // none has been derived yet.
 //

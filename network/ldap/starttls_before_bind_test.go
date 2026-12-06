@@ -2,6 +2,7 @@ package ldap
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ type startTLSReply struct {
 	value         bool
 	continueTLS   bool
 	untrustedCert bool
+	wideLength    bool
 }
 
 func TestStartTLSCompletesBeforePasswordBind(t *testing.T) {
@@ -40,6 +42,7 @@ func TestStartTLSCompletesBeforePasswordBind(t *testing.T) {
 	}{
 		{name: "TLS before bind", reply: startTLSReply{continueTLS: true, name: startTLSFixtureOID}},
 		{name: "optional response name", reply: startTLSReply{continueTLS: true}},
+		{name: "wide definite response length", reply: startTLSReply{continueTLS: true, wideLength: true}},
 		{name: "certificate verification", reply: startTLSReply{continueTLS: true, untrustedCert: true}, want: "x509: certificate signed by unknown authority"},
 		{name: "refused upgrade", reply: startTLSReply{result: ldap.LDAPResultUnavailable}, want: "Unavailable"},
 		{name: "wrong message ID", reply: startTLSReply{idDelta: 1}, want: "StartTLS response"},
@@ -179,7 +182,12 @@ func serveStartTLSFixture(listener net.Listener, config *tls.Config, reply start
 		attributes = append(attributes, ber.NewString(ber.ClassContext, ber.TypePrimitive, 11, "unexpected", "responseValue"))
 	}
 	packet := startTLSFixtureResult(id+reply.idDelta, operation, reply.result, reply.resultBytes, attributes...)
-	if _, err := wire.Write(packet.Bytes()); err != nil {
+	response := packet.Bytes()
+	if reply.wideLength {
+		response = binary.BigEndian.AppendUint64([]byte{0x30, 0x88}, uint64(packet.Data.Len()))
+		response = append(response, packet.Data.Bytes()...)
+	}
+	if _, err := wire.Write(response); err != nil {
 		return err
 	}
 	if !reply.continueTLS {
