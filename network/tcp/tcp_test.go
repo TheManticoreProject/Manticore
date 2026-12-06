@@ -448,3 +448,18 @@ func TestTCPTransport_ReceiveReassemblesPiecewisePayload(t *testing.T) {
 		t.Fatalf("Receive() returned %d bytes that differ from the %d sent", len(got), payloadLen)
 	}
 }
+
+func TestCloseClearsConnectedState(t *testing.T) {
+	local, peer := net.Pipe()
+	defer peer.Close()
+	transport := tcp.NewTCPTransportFromConn(local)
+	if err := transport.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if transport.IsConnected() {
+		t.Error("transport reports connected after Close")
+	}
+	if err := transport.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+}
