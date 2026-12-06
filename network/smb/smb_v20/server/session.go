@@ -10,7 +10,6 @@ import (
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/challenge"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/header"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -131,11 +130,16 @@ func (c *Connection) authenticate(session *Session, token []byte) ([]byte, *iden
 	}
 
 	config := c.server.config
-	info, err := targetinfo.BuildCurrentServerTargetInfo(config.ServerName, config.DomainName, config.DNSComputerName, config.DNSDomainName)
+	accept, err := spnego.NewLocalAcceptContext(targetinfo.ServerNames{
+		NetBIOSComputerName: config.ServerName,
+		NetBIOSDomainName:   config.DomainName,
+		DNSComputerName:     config.DNSComputerName,
+		DNSDomainName:       config.DNSDomainName,
+		DNSForestName:       config.DNSForestName,
+	})
 	if err != nil {
 		return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
 	}
-	accept := spnego.NewAcceptContext(config.DomainName, challenge.TargetTypeDomain, info)
 	accept.CredentialLookup = config.Authenticator
 	if config.OnAcceptContext != nil {
 		config.OnAcceptContext(accept)
