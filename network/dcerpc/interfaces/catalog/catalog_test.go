@@ -111,11 +111,11 @@ func TestResolveFallback(t *testing.T) {
 }
 
 func TestSearchByFields(t *testing.T) {
-	if got := SearchByExecutable("SPOOLSV.EXE"); len(got) != 4 { // spoolss, IRemoteWinspool, and both MS-PAN interfaces
-		t.Errorf("SearchByExecutable(spoolsv.exe) = %d entries, want 4: %v", len(got), names(got))
+	if got := SearchByExecutable("SPOOLSV.EXE"); len(got) != 5 { // spoolss, IRemoteWinspool, both MS-PAN interfaces, and the notification channel
+		t.Errorf("SearchByExecutable(spoolsv.exe) = %d entries, want 5: %v", len(got), names(got))
 	}
-	if got := SearchByService("Spooler"); len(got) != 4 {
-		t.Errorf("SearchByService(Spooler) = %d, want 4: %v", len(got), names(got))
+	if got := SearchByService("Spooler"); len(got) != 5 {
+		t.Errorf("SearchByService(Spooler) = %d, want 5: %v", len(got), names(got))
 	}
 	if got := SearchByProtocol("MS-EFSR"); len(got) != 2 { // two EFSR interface UUIDs
 		t.Errorf("SearchByProtocol(MS-EFSR) = %d, want 2: %v", len(got), names(got))
