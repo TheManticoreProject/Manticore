@@ -100,7 +100,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 		if err != nil {
 			return smb1.StatusForFSError(err)
 		}
-		encoded, variable, status = encodeFileInfo(req.FileInfoClass, open, attr)
+		encoded, variable, status = c.encodeFileInfo(req.FileInfoClass, open, attr)
 	case commands.SMB2_0_INFO_FILESYSTEM:
 		class := infoclass.FsInformationClass(req.FileInfoClass)
 		if class == infoclass.FileFsControlInformation || class == infoclass.FileFsObjectIdInformation {
@@ -138,7 +138,7 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 
 // encodeFileInfo renders a file information class, reporting whether its size
 // depends on the file.
-func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, nt_status.NT_STATUS) {
+func (c *Connection) encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, nt_status.NT_STATUS) {
 	var encoded []byte
 	var err error
 	variable := false
@@ -147,7 +147,7 @@ func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, 
 		basic := basicInfo(attr)
 		encoded, err = basic.Marshal()
 	case infoclass.FileStandardInformation:
-		standard := standardInfo(attr, open.deleteOnClose)
+		standard := standardInfo(attr, c.server.openFiles.hasPendingOpen(open))
 		encoded, err = standard.Marshal()
 	case infoclass.FileInternalInformation:
 		encoded = binary.LittleEndian.AppendUint64(nil, attr.FileID)
@@ -175,7 +175,7 @@ func encodeFileInfo(class uint8, open *Open, attr smb1.FileAttr) ([]byte, bool, 
 		encoded = binary.LittleEndian.AppendUint32(encoded, 0)
 	case infoclass.FileAllInformation:
 		all := filesystem.FileAllInformation{
-			Basic: basicInfo(attr), Standard: standardInfo(attr, open.deleteOnClose),
+			Basic: basicInfo(attr), Standard: standardInfo(attr, c.server.openFiles.hasPendingOpen(open)),
 			IndexNumber: int64(attr.FileID), AccessFlags: open.access,
 			FileName: `\` + toWindowsPath(open.currentPath()),
 		}
@@ -453,8 +453,18 @@ func (c *Connection) setInfo(r *request, resp *response) nt_status.NT_STATUS {
 		open.tree.Share.pathMutex.Lock()
 		defer open.tree.Share.pathMutex.Unlock()
 		source := open.currentPath()
+		if c.server.openFiles.hasPendingPath(open.tree.Share, source, false) {
+			return nt_status.NT_STATUS_ACCESS_DENIED
+		}
+		destination := target
+		if !rename.ReplaceIfExists {
+			destination = target[:max(strings.LastIndexByte(target, '/'), 0)]
+		}
+		if c.server.openFiles.hasPendingPath(open.tree.Share, destination, true) {
+			return nt_status.NT_STATUS_DELETE_PENDING
+		}
 		// Replacing a file another open still holds is refused ([MS-FSA]
-		// 2.1.5.15.11; [MS-FSCC] 2.4.42: "the target file was open and
+		// 2.1.5.15.12; [MS-FSCC] 2.4.42: "the target file was open and
 		// ReplaceIfExists is nonzero"). Replacing it anyway would leave those
 		// opens naming the renamed file, and their delete-on-close would delete it.
 		if rename.ReplaceIfExists && source != target && c.server.openFiles.holdsAt(open.tree.Share, target) {

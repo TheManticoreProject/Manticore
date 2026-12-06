@@ -252,11 +252,11 @@ func TestDeleteOnCloseSerializesSiblingCloseAndCreate(t *testing.T) {
 	a, b := deleteOnCloseTestConnections(t, fs)
 	target := replacementTestOpen(t, a, "target.txt", fileflags.FILE_DELETE_ON_CLOSE)
 	sibling := replacementTestOpen(t, b, "target.txt", fileflags.FILE_DELETE_ON_CLOSE)
-	waitForClosingDeletion(t, fs.entered, fs.release, func() error { return a.CloseFile(target) }, func() error {
-		if err := b.CloseFile(sibling); err != nil {
-			return err
-		}
-		_, err := b.CreateFile("target.txt", fileflags.GENERIC_READ, lockTestShare, fileflags.FILE_CREATE, 0)
+	if err := a.CloseFile(target); err != nil {
+		t.Fatal(err)
+	}
+	waitForClosingDeletion(t, fs.entered, fs.release, func() error { return b.CloseFile(sibling) }, func() error {
+		_, err := a.CreateFile("target.txt", fileflags.GENERIC_READ, lockTestShare, fileflags.FILE_CREATE, 0)
 		return err
 	})
 	if _, err := memory.Stat("target.txt"); err != nil {
@@ -273,17 +273,17 @@ func TestDeleteOnClosePreservesNewFileWithoutBackingID(t *testing.T) {
 	if err := b.Lock(sibling, 0, 1, true, true); err != nil {
 		t.Fatal(err)
 	}
+	if err := a.CloseFile(first); err != nil {
+		t.Fatal(err)
+	}
 	var replacement types.SMB2_FILEID
-	waitForClosingDeletion(t, fs.removed, fs.release, func() error { return a.CloseFile(first) }, func() error {
+	waitForClosingDeletion(t, fs.removed, fs.release, func() error { return b.CloseFile(sibling) }, func() error {
 		var err error
-		replacement, err = b.CreateFile("target.txt", fileflags.GENERIC_READ, lockTestShare, fileflags.FILE_CREATE, 0)
+		replacement, err = a.CreateFile("target.txt", fileflags.GENERIC_READ, lockTestShare, fileflags.FILE_CREATE, 0)
 		return err
 	})
-	if err := b.Lock(replacement, 0, 1, true, true); err != nil {
+	if err := a.Lock(replacement, 0, 1, true, true); err != nil {
 		t.Errorf("the older file's lock affected its replacement: %v", err)
-	}
-	if err := b.CloseFile(sibling); err != nil {
-		t.Fatal(err)
 	}
 	if _, err := memory.Stat("target.txt"); err != nil {
 		t.Fatalf("a sibling close removed a newer entry at the same path: %v", err)

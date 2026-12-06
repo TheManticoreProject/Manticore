@@ -46,6 +46,7 @@ type Open struct {
 	isDir         bool
 	access        uint32 // granted rights
 	shareAccess   uint32 // FILE_SHARE_* the open allows others
+	link          *openLink
 	byteLocks     *fileByteRangeLocks
 	deleteOnClose bool
 	search        *search
@@ -149,6 +150,9 @@ func (c *Connection) create(r *request, resp *response) nt_status.NT_STATUS {
 	}
 	share.pathMutex.RLock()
 	defer share.pathMutex.RUnlock()
+	if c.server.openFiles.hasPendingPath(share, path, true) {
+		return nt_status.NT_STATUS_DELETE_PENDING
+	}
 	// Checked before the backend opens anything, so a refused open cannot truncate.
 	if !c.server.shareModes.acquire(open) {
 		return nt_status.NT_STATUS_SHARING_VIOLATION
@@ -340,28 +344,63 @@ func (c *Connection) closeOpen(open *Open) error {
 	if open.pipe != nil {
 		return open.pipe.session.Close()
 	}
-	if open.deleteOnClose {
-		c.server.renameDeleteMutex.Lock()
-		defer c.server.renameDeleteMutex.Unlock()
+	share := open.tree.Share
+	share.pathMutex.Lock()
+	if !c.server.openFiles.hasPendingOpen(open) {
+		c.server.openFiles.close(open, false)
+		c.server.shareModes.release(open)
+		share.pathMutex.Unlock()
+		c.releaseDiskOpen(open)
+		return nil
 	}
-	c.server.openFiles.remove(open)
+	// Renames lock the server before the share. Keep that order for a close
+	// that may delete a name.
+	share.pathMutex.Unlock()
+	c.server.renameDeleteMutex.Lock()
+	defer c.server.renameDeleteMutex.Unlock()
+	share.pathMutex.Lock()
+	defer share.pathMutex.Unlock()
+	path := open.currentPath()
+	markDelete := open.deleteOnClose
+	if markDelete && open.isDir {
+		// MS-FSA 2.1.5.5 marks a directory only while it is empty.
+		// If listing is unavailable, the final Rmdir still checks emptiness
+		// and may succeed with permission to modify just the parent.
+		empty, err := directoryEmpty(share.FS, path)
+		markDelete = !errors.Is(err, smb1.ErrNotFound) && (err != nil || empty)
+	}
+	deleting := c.server.openFiles.close(open, markDelete)
+	c.server.shareModes.release(open)
+	c.releaseDiskOpen(open)
+	if deleting == nil {
+		return nil
+	}
+	return c.deleteClosedPath(deleting, path)
+}
+
+func directoryEmpty(fs smb1.FileSystem, path string) (bool, error) {
+	if backend, ok := fs.(smb1.DirectoryEmptyProvider); ok {
+		return backend.DirectoryEmpty(path)
+	}
+	entries, err := fs.ReadDir(path, "")
+	return len(entries) == 0, err
+}
+
+func (c *Connection) releaseDiskOpen(open *Open) {
 	c.cleanupNotifies(open)
 	c.server.oplocks.release(open)
-	c.server.shareModes.release(open)
 	c.closePendingByteRangeLocks(open)
 	c.server.byteLocks.closeOpen(c, open)
 	open.file.Close()
-	if !open.deleteOnClose {
-		return nil
-	}
-	// Keep CREATE from reusing the name before the deletion is recorded.
+}
+
+// deleteClosedPath checks the identity captured by the deleting open against
+// the last close's current path. Both close and rename locks are held.
+func (c *Connection) deleteClosedPath(open *Open, path string) error {
 	share := open.tree.Share
-	share.pathMutex.Lock()
-	defer share.pathMutex.Unlock()
 	if open.byteLocks.pathDeleted {
 		return nil
 	}
-	path := open.currentPath()
 	// CLOSE deletes the original directory entry. Different terminal symlinks
 	// can name the same file, so a followed Stat alone cannot verify the name.
 	if entries, ok := share.FS.(smb1.DirectoryEntryProvider); ok && open.deleteEntry != nil {

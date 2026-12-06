@@ -12,10 +12,24 @@ import (
 type openRegistry struct {
 	mutex sync.Mutex
 	opens map[*Open]struct{}
+	links map[openPath]*openLink
+}
+
+type openPath struct {
+	share *Share
+	path  string
+}
+
+// openLink tracks a single name, even if its file also has other hard links.
+// The registry mutex protects the fields.
+type openLink struct {
+	key           openPath
+	count         int
+	pendingDelete *Open // original deleting open, kept for its entry identity
 }
 
 func newOpenRegistry() *openRegistry {
-	return &openRegistry{opens: make(map[*Open]struct{})}
+	return &openRegistry{opens: make(map[*Open]struct{}), links: make(map[openPath]*openLink)}
 }
 
 // add records an open.
@@ -23,13 +37,54 @@ func (r *openRegistry) add(open *Open) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.opens[open] = struct{}{}
+	key := openPath{share: open.tree.Share, path: open.currentPath()}
+	link := r.links[key]
+	if link == nil {
+		link = &openLink{key: key}
+		r.links[key] = link
+	}
+	link.count++
+	open.link = link
 }
 
-// remove forgets an open.
-func (r *openRegistry) remove(open *Open) {
+// close forgets an open and returns the original deleting open on the last close.
+// The caller holds the share's path mutex to exclude CREATE and rename.
+func (r *openRegistry) close(open *Open, markDelete bool) *Open {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	delete(r.opens, open)
+	link := open.link
+	if markDelete && link.pendingDelete == nil {
+		link.pendingDelete = open
+	}
+	link.count--
+	if link.count != 0 {
+		return nil
+	}
+	if r.links[link.key] == link {
+		delete(r.links, link.key)
+	}
+	return link.pendingDelete
+}
+
+func (r *openRegistry) hasPendingPath(share *Share, path string, includeParents bool) bool {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	for {
+		if link := r.links[openPath{share: share, path: path}]; link != nil && link.pendingDelete != nil {
+			return true
+		}
+		if !includeParents || path == "" {
+			return false
+		}
+		path = path[:max(strings.LastIndexByte(path, '/'), 0)]
+	}
+}
+
+func (r *openRegistry) hasPendingOpen(open *Open) bool {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+	return open.deleteOnClose || open.link.pendingDelete != nil
 }
 
 // holdsAt reports whether any open on the share names a path or lies beneath it.
@@ -75,6 +130,14 @@ func (s *Server) renameOpens(share *Share, from, to string) {
 			s.shareModes.opens[newKey][open] = struct{}{}
 		}
 		s.byteLocks.renameOpen(open, moved)
+		link := open.link
+		if link.key.path != moved {
+			if s.openFiles.links[link.key] == link {
+				delete(s.openFiles.links, link.key)
+			}
+			link.key.path = moved
+			s.openFiles.links[link.key] = link
+		}
 		open.renamed.Store(&moved)
 	}
 }

@@ -559,6 +559,22 @@ func (fs *LocalFileSystem) Rmdir(path string) error {
 	return translate(fs.rootDir.Remove(name))
 }
 
+// DirectoryEmpty reports whether a directory has any physical children.
+func (fs *LocalFileSystem) DirectoryEmpty(path string) (bool, error) {
+	dir, err := fs.rootDir.OpenFile(rel(path), os.O_RDONLY|openNonBlock, 0)
+	if err != nil {
+		return false, translate(err)
+	}
+	defer dir.Close()
+	if _, err := dir.Readdirnames(1); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		return false, translate(err)
+	}
+	return false, nil
+}
+
 // ReadDir lists the entries of a directory that match pattern.
 func (fs *LocalFileSystem) ReadDir(path, pattern string) ([]DirEntry, error) {
 	dir, err := fs.rootDir.OpenFile(rel(path), os.O_RDONLY|openNonBlock, 0)
