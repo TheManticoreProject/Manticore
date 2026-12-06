@@ -55,6 +55,8 @@ type Session struct {
 	// and to no additional SASL layer over TLS.
 	gssapiLayer         byte
 	gssapiLayerSelected bool
+	// ntlmLayer selects an explicit GSS-SPNEGO NTLMv2 security layer over TCP.
+	ntlmLayer byte
 	// spnHostname overrides the hostname used to build the ldap/<host> service
 	// principal name for the Kerberos bind. It is empty by default, in which case
 	// the SPN is built from host. Set it (via SetKerberosSPNHostname) when host is
@@ -176,6 +178,18 @@ func (s *Session) SetStartTLS(enable bool) {
 	s.startTLS = enable
 }
 
+// SetNTLMSigning requires integrity protection for LDAP messages using NTLMv2
+// over plain TCP. Configure it before Connect.
+func (s *Session) SetNTLMSigning() {
+	s.ntlmLayer = saslLayerIntegrity
+}
+
+// SetNTLMSealing requires integrity and confidentiality for LDAP messages
+// using NTLMv2 over plain TCP. Configure it before Connect.
+func (s *Session) SetNTLMSealing() {
+	s.ntlmLayer = saslLayerConfidentiality
+}
+
 // SetTLSSkipVerify controls verification of the server certificate over LDAPS
 // or StartTLS.
 //
@@ -272,6 +286,16 @@ func (s *Session) Connect() (bool, error) {
 		return false, fmt.Errorf("LDAP StartTLS cannot use SASL signing or sealing with Active Directory")
 	}
 	useTLS := s.useldaps || s.startTLS
+	if s.ntlmLayer != 0 {
+		if useTLS || s.usekerberos || s.gssapiLayerSelected {
+			return false, fmt.Errorf("LDAP NTLM signing and sealing require plain TCP with NTLMv2")
+		}
+		if s.credentials == nil || s.credentials.GetUsername() == "" ||
+			(s.credentials.GetPassword() == "" && !s.credentials.CanPassTheHash()) {
+			return false, fmt.Errorf("LDAP NTLM signing and sealing require an account credential")
+		}
+		return s.connectProtectedNTLM()
+	}
 	if !useTLS && !s.usekerberos && s.credentials != nil &&
 		!s.credentials.CanPassTheHash() && s.credentials.GetPassword() != "" {
 		return false, fmt.Errorf("simple LDAP password bind requires TLS (use LDAPS, StartTLS, or select Kerberos authentication)")

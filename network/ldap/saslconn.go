@@ -158,9 +158,6 @@ func (c *saslConn) framedRead(p []byte) (int, error) {
 			return 0, err
 		}
 		n := binary.BigEndian.Uint32(hdr[:])
-		if n == 0 {
-			return 0, nil
-		}
 		// The client advertised saslClientMaxRecv as its receive limit (RFC 4752
 		// section 3.3); refuse a larger length instead of allocating whatever
 		// the four-byte header claims.
