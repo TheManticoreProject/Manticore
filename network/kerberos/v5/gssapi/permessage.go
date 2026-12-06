@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	kerbcrypto "github.com/TheManticoreProject/Manticore/network/kerberos/v5/crypto"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/iana"
 )
 
 // RFC 4121 §4.2.6 per-message tokens (MIC and Wrap), for the RFC 3961/3962/8009
@@ -340,7 +341,7 @@ func (ctx *SecContext) Seal(data []byte) (sealed, token []byte, err error) {
 	if _, etype := ctx.baseKey(); etype == rc4HMACEType {
 		return ctx.sealRC4(data, ctx.nextSendSeq())
 	}
-	return ctx.sealAES(data, ctx.nextSendSeq())
+	return ctx.sealAES(data, ctx.nextSendSeq(), nil)
 }
 
 // Unseal decrypts and verifies a DCE-style GSS Wrap token received from the
@@ -351,7 +352,42 @@ func (ctx *SecContext) Unseal(sealed, token []byte) ([]byte, error) {
 	if _, etype := ctx.baseKey(); etype == rc4HMACEType {
 		return ctx.unsealRC4(sealed, token)
 	}
-	return ctx.unsealAES(sealed, token)
+	return ctx.unsealAES(sealed, token, nil)
+}
+
+type wrapSignOnly struct {
+	prefix, suffix []byte
+}
+
+// SignOnlyWrapTokenLen returns the outgoing AES-SHA1 GSS_WrapEx verifier size.
+// Zero means the negotiated enctype is unsupported.
+func (ctx *SecContext) SignOnlyWrapTokenLen() int {
+	_, etype := ctx.baseKey()
+	switch etype {
+	case iana.ETypeAES128CTSHMACSHA196, iana.ETypeAES256CTSHMACSHA196:
+		return 48 + aesWrapBlock + micLen(etype)
+	default:
+		return 0
+	}
+}
+
+// SealWithSignOnly encrypts data while authenticating prefix, data, and suffix
+// in that order. The clear buffers remain outside the returned AES GSS_WrapEx
+// ciphertext and verifier (MS-KILE 3.4.5.4.1).
+func (ctx *SecContext) SealWithSignOnly(prefix, data, suffix []byte) (sealed, token []byte, err error) {
+	if ctx.SignOnlyWrapTokenLen() == 0 {
+		return nil, nil, kerbcrypto.ErrUnsupportedEType
+	}
+	return ctx.sealAES(data, ctx.nextSendSeq(), &wrapSignOnly{prefix, suffix})
+}
+
+// UnsealWithSignOnly verifies an AES GSS_WrapEx ciphertext and its associated
+// cleartext buffers before returning the plaintext.
+func (ctx *SecContext) UnsealWithSignOnly(prefix, sealed, suffix, token []byte) ([]byte, error) {
+	if ctx.SignOnlyWrapTokenLen() == 0 {
+		return nil, kerbcrypto.ErrUnsupportedEType
+	}
+	return ctx.unsealAES(sealed, token, &wrapSignOnly{prefix, suffix})
 }
 
 // sealAES produces an RFC 4121 §4.2.6.2 CFX Wrap token (tok_id 05 04) with
@@ -361,9 +397,12 @@ func (ctx *SecContext) Unseal(sealed, token []byte) ([]byte, error) {
 // (the encrypted header copy, the checksum and the confounder). EC pads the
 // plaintext to the cipher block size and RRC = confounder+checksum length, so
 // that after the right-rotation the stub-sized run of ciphertext lands in place.
-func (ctx *SecContext) sealAES(data []byte, seq uint64) (sealed, token []byte, err error) {
+func (ctx *SecContext) sealAES(data []byte, seq uint64, signOnly *wrapSignOnly) (sealed, token []byte, err error) {
 	key, etype := ctx.baseKey()
 	ec := wrapAESExtraCount(len(data))
+	if signOnly != nil {
+		ec = aesWrapBlock
+	}
 	rrc := aesWrapBlock + micLen(etype) // confounder + checksum length
 
 	// The header used inside the encrypted plaintext carries EC with RRC=0
@@ -375,7 +414,12 @@ func (ctx *SecContext) sealAES(data []byte, seq uint64) (sealed, token []byte, e
 	plain = append(plain, data...)
 	plain = append(plain, make([]byte, ec)...)
 	plain = append(plain, hdr...)
-	cipher, err := kerbcrypto.Encrypt(etype, key, ctx.sendSealUsage(), plain)
+	var cipher []byte
+	if signOnly != nil {
+		cipher, err = kerbcrypto.EncryptAESWithSignOnly(etype, key, ctx.sendSealUsage(), plain, len(data), signOnly.prefix, signOnly.suffix)
+	} else {
+		cipher, err = kerbcrypto.Encrypt(etype, key, ctx.sendSealUsage(), plain)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -398,7 +442,7 @@ func (ctx *SecContext) sealAES(data []byte, seq uint64) (sealed, token []byte, e
 // cleartext header plus the rotated ciphertext remainder). The header's EC/RRC
 // reassemble and unrotate the full ciphertext, which is decrypted with the
 // acceptor-seal usage; the trailing header copy and EC filler are stripped.
-func (ctx *SecContext) unsealAES(sealed, token []byte) ([]byte, error) {
+func (ctx *SecContext) unsealAES(sealed, token []byte, signOnly *wrapSignOnly) ([]byte, error) {
 	if len(token) < 16 {
 		return nil, fmt.Errorf("gssapi: AES Wrap token too short")
 	}
@@ -414,12 +458,35 @@ func (ctx *SecContext) unsealAES(sealed, token []byte) ([]byte, error) {
 	ec := int(binary.BigEndian.Uint16(token[4:6]))
 	rrc := int(binary.BigEndian.Uint16(token[6:8]))
 	key, etype := ctx.baseKey()
+	if signOnly != nil {
+		const knownFlags = flagSentByAcceptor | flagSealed | flagAcceptorSubkey
+		if token[2]&knownFlags != ctx.sendFlags(true)^flagSentByAcceptor || token[3] != 0xff {
+			return nil, fmt.Errorf("gssapi: invalid AES WrapEx header flags or filler")
+		}
+		tokenEnd := 48 + ec + micLen(etype)
+		if ec == 0 || rrc != aesWrapBlock+micLen(etype) || len(token) < tokenEnd {
+			return nil, fmt.Errorf("gssapi: invalid AES WrapEx verifier length or rotation")
+		}
+		// MS-RPCE 2.2.2.11 permits unused, zero-filled auth_value space.
+		for _, padding := range token[tokenEnd:] {
+			if padding != 0 {
+				return nil, fmt.Errorf("gssapi: nonzero padding after the AES WrapEx verifier")
+			}
+		}
+		token = token[:tokenEnd]
+	}
 
 	// Rejoin the rotated ciphertext (token bytes after the 16-byte header, then
 	// the in-place sealed stub) and undo the right-rotation.
 	rotated := append(append([]byte{}, token[16:]...), sealed...)
 	cipher := rotateLeft(rotated, rrc+ec)
-	plain, err := kerbcrypto.Decrypt(etype, key, ctx.recvSealUsage(), cipher)
+	var plain []byte
+	var err error
+	if signOnly != nil {
+		plain, err = kerbcrypto.DecryptAESWithSignOnly(etype, key, ctx.recvSealUsage(), cipher, len(sealed), signOnly.prefix, signOnly.suffix)
+	} else {
+		plain, err = kerbcrypto.Decrypt(etype, key, ctx.recvSealUsage(), cipher)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("gssapi: decrypt AES Wrap token: %w", err)
 	}
