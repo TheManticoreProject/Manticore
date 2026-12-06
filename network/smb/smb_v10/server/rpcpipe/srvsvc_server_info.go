@@ -1,9 +1,11 @@
 package rpcpipe
 
 import (
+	"context"
 	"encoding/binary"
 
 	"github.com/TheManticoreProject/Manticore/logger"
+	srvsvc "github.com/TheManticoreProject/Manticore/network/dcerpc/interfaces/4b324fc8-1670-01d3-1278-5a47bf6ee188/3.0"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/ndr"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/rpcserver"
 	"github.com/TheManticoreProject/Manticore/windows/errors/win32"
@@ -22,7 +24,7 @@ type netrServerGetInfoResponse struct {
 }
 
 // netrServerGetInfo answers opnum 21's basic information levels (MS-SRVS 3.1.4.17).
-func (s *srvsvcService) netrServerGetInfo(stub []byte) ([]byte, error) {
+func (s *srvsvcService) netrServerGetInfo(ctx context.Context, stub []byte) ([]byte, error) {
 	// This NDR32 parameter is a top-level unique string. A non-null referent
 	// immediately precedes its maximum, offset, and actual element counts.
 	// The slice decoder preserves only the actual elements, so check the other
@@ -55,6 +57,8 @@ func (s *srvsvcService) netrServerGetInfo(stub []byte) ([]byte, error) {
 		}
 	}
 
+	// SV_TYPE_SERVER means that the computer provides SMB server services.
+	const serverTypeFileServer = 0x00000002
 	switch request.Level {
 	case 100:
 		response.InfoStruct.ServerInfo100 = &mssrvs.SERVER_INFO_100{
@@ -62,18 +66,28 @@ func (s *srvsvcService) netrServerGetInfo(stub []byte) ([]byte, error) {
 			Sv100Name:       ndr.WSTR(name),
 		}
 	case 101:
-		// SV_TYPE_SERVER means that the computer provides SMB server services.
-		const serverTypeFileServer = 0x00000002
 		response.InfoStruct.ServerInfo101 = &mssrvs.SERVER_INFO_101{
 			Sv101PlatformId:   platformIDNT,
 			Sv101Name:         ndr.WSTR(name),
 			Sv101VersionMajor: ndr.DWORD(s.versionMajor),
 			Sv101VersionMinor: ndr.DWORD(s.versionMinor),
 			Sv101Type:         serverTypeFileServer,
+			Sv101Comment:      ndr.WSTR(s.serverComment),
 		}
 	case 102:
-		// This information level requires an administrator or operator.
-		response.Status = ndr.DWORD(win32.ERROR_ACCESS_DENIED)
+		if s.serverInfo102 == nil || !s.authorized(ctx, srvsvc.OpnumNetrServerGetInfo, request.Level) {
+			response.Status = ndr.DWORD(win32.ERROR_ACCESS_DENIED)
+			break
+		}
+		info := *s.serverInfo102
+		info.Sv102PlatformId = platformIDNT
+		info.Sv102Name = ndr.WSTR(name)
+		info.Sv102VersionMajor = ndr.DWORD(s.versionMajor)
+		info.Sv102VersionMinor = ndr.DWORD(s.versionMinor)
+		info.Sv102Type = serverTypeFileServer
+		info.Sv102Comment = ndr.WSTR(s.serverComment)
+		info.Sv102Licenses = 0
+		response.InfoStruct.ServerInfo102 = &info
 	default:
 		response.Status = ndr.DWORD(win32.ERROR_INVALID_LEVEL)
 	}

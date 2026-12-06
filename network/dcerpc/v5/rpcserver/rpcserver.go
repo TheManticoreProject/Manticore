@@ -1,6 +1,7 @@
 package rpcserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -33,6 +34,13 @@ type Service interface {
 	// the protocol's status code, because that is a successful call reporting a
 	// failure and a client parses it as one.
 	Call(opnum uint16, stub []byte) ([]byte, error)
+}
+
+// ServiceWithContext can use information supplied by the transport when it
+// opened the association. An RPC request supplies only the operation and stub.
+type ServiceWithContext interface {
+	Service
+	CallContext(ctx context.Context, opnum uint16, stub []byte) ([]byte, error)
 }
 
 // ErrUnknownOpnum reports a method the Service does not implement.
@@ -138,6 +146,12 @@ func (d *Dispatcher) OpenWithEndpoint(endpoint string) *Association {
 // each other's groups. An empty peer cannot join a group on another connection.
 // Call Close when the transport connection ends.
 func (d *Dispatcher) OpenWithPeer(endpoint, peer string) *Association {
+	return d.OpenWithContext(context.Background(), endpoint, peer)
+}
+
+// OpenWithContext starts an association with transport-provided call context.
+// Peer controls association group membership as in OpenWithPeer.
+func (d *Dispatcher) OpenWithContext(ctx context.Context, endpoint, peer string) *Association {
 	if len(endpoint) >= math.MaxUint16 || strings.IndexFunc(endpoint, func(r rune) bool {
 		return r == 0 || r > unicode.MaxASCII
 	}) >= 0 {
@@ -145,6 +159,7 @@ func (d *Dispatcher) OpenWithPeer(endpoint, peer string) *Association {
 	}
 	return &Association{
 		dispatcher:      d,
+		callContext:     ctx,
 		endpoint:        endpoint,
 		peer:            peer,
 		contexts:        map[uint16]Service{},
@@ -165,7 +180,8 @@ func (d *Dispatcher) OpenWithPeer(endpoint, peer string) *Association {
 // context table or the security context: they are answered one after another.
 type Association struct {
 	// dispatcher is the endpoint this association is with.
-	dispatcher *Dispatcher
+	dispatcher  *Dispatcher
+	callContext context.Context
 
 	// endpoint is the port specification supplied by the transport at open.
 	endpoint string
@@ -532,7 +548,13 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 		return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultContextMismatch, true)
 	}
 
-	stub, err := service.Call(incoming.Opnum, incoming.Stub)
+	var stub []byte
+	var err error
+	if contextual, ok := service.(ServiceWithContext); ok {
+		stub, err = contextual.CallContext(a.callContext, incoming.Opnum, incoming.Stub)
+	} else {
+		stub, err = service.Call(incoming.Opnum, incoming.Stub)
+	}
 	if err != nil {
 		status := pdu.NCASProtoError
 		switch {

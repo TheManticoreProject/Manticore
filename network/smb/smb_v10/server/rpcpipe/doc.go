@@ -26,6 +26,8 @@
 //
 // srvsvc NetrShareEnum and NetrShareGetInfo at levels 0 and 1, and
 // NetrServerGetInfo and wkssvc NetrWkstaGetInfo at levels 100 and 101.
+// NetrServerGetInfo also serves level 102 to a verified SMB identity when an
+// operator supplies its authorization policy and metadata.
 //
 // The shares reported are the server's own when the Handler was built with
 // ForServer, read on each call, so a share added with AddShare afterwards appears
