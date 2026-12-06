@@ -45,6 +45,11 @@ type IoctlRequest struct {
 	// MaxOutputResponse (4 bytes): Max output bytes the server may return.
 	MaxOutputResponse types.ULONG
 
+	// ReceivedInputOffset and ReceivedOutputCount preserve the wire values
+	// for server request validation. Marshal computes its own buffer fields.
+	ReceivedInputOffset types.ULONG
+	ReceivedOutputCount types.ULONG
+
 	// Flags (4 bytes): 0 for an IOCTL, SMB2_0_IOCTL_IS_FSCTL for an FSCTL.
 	Flags types.ULONG
 
@@ -101,9 +106,11 @@ func (c *IoctlRequest) Unmarshal(data []byte) (int, error) {
 	if _, err := c.FileId.Unmarshal(data[8:24]); err != nil {
 		return 0, err
 	}
-	inputOffset := wireInt(binary.LittleEndian.Uint32(data[24:28]))
+	c.ReceivedInputOffset = binary.LittleEndian.Uint32(data[24:28])
+	inputOffset := wireInt(c.ReceivedInputOffset)
 	inputCount := wireInt(binary.LittleEndian.Uint32(data[28:32]))
 	c.MaxInputResponse = binary.LittleEndian.Uint32(data[32:36])
+	c.ReceivedOutputCount = binary.LittleEndian.Uint32(data[40:44])
 	c.MaxOutputResponse = binary.LittleEndian.Uint32(data[44:48])
 	c.Flags = binary.LittleEndian.Uint32(data[48:52])
 	c.Reserved2 = binary.LittleEndian.Uint32(data[52:56])
