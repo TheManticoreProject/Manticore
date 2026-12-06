@@ -1,11 +1,13 @@
 package kerberos
 
 import (
+	"bytes"
 	"crypto/rand"
 	"fmt"
 
 	kerbcrypto "github.com/TheManticoreProject/Manticore/network/kerberos/v5/crypto"
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/iana"
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/messages"
 )
 
@@ -18,9 +20,10 @@ import (
 // spnego.AuthContext.Kerberos, keeping crypto/spnego free of any dependency on
 // the Kerberos implementation.
 type SPNEGOMechanism struct {
-	client *KerberosClient
-	spn    string
-	ctx    *gssapi.SecContext
+	client    *KerberosClient
+	spn       string
+	ctx       *gssapi.SecContext
+	ticketRaw []byte
 }
 
 // NewSPNEGOMechanism builds a mechanism over an existing client (which supplies
@@ -41,7 +44,7 @@ func (m *SPNEGOMechanism) InitToken() ([]byte, error) {
 			return nil, fmt.Errorf("kerberos spnego: GetTGT: %w", err)
 		}
 	}
-	_, ticketRaw, key, keyEType, err := m.client.GetTGS(m.spn, true)
+	ticketRaw, key, keyEType, err := m.client.ServiceTicketForSession(m.spn)
 	if err != nil {
 		return nil, fmt.Errorf("kerberos spnego: GetTGS %q: %w", m.spn, err)
 	}
@@ -65,6 +68,7 @@ func (m *SPNEGOMechanism) InitToken() ([]byte, error) {
 		return nil, fmt.Errorf("kerberos spnego: InitSecContext: %w", err)
 	}
 	m.ctx = ctx
+	m.ticketRaw = ticketRaw
 	return tok, nil
 }
 
@@ -80,6 +84,13 @@ func (m *SPNEGOMechanism) AcceptResponseToken(token []byte) error {
 	if tokID, krbMsg, err := gssapi.UnwrapToken(token); err == nil && tokID == gssapi.TokIDError {
 		var ke messages.KRBError
 		if _, e := ke.Unmarshal(krbMsg); e == nil {
+			if ke.ErrorCode == iana.ErrTktExpired || ke.ErrorCode == iana.ErrBadKeyVersion {
+				// Reject only the cached ticket this session offered. A late reply
+				// may arrive after the caller has already refreshed the cache.
+				if cached, ok := m.client.sessionTickets[m.spn]; ok && bytes.Equal(cached.raw, m.ticketRaw) {
+					m.client.evictSessionTicket(m.spn)
+				}
+			}
 			return fmt.Errorf("kerberos spnego: server returned KRB-ERROR %d: %s", ke.ErrorCode, ke.EText)
 		}
 	}

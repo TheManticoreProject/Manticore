@@ -47,6 +47,7 @@ type fastArmor struct {
 // FAST-armored AS-REQ with a PA-ENCRYPTED-CHALLENGE factor. Returns the client
 // for fluent chaining.
 func (c *KerberosClient) WithFASTArmor(cname, realm string, ticket messages.Ticket, ticketRaw, sessionKey []byte, sessionEType int) *KerberosClient {
+	c.clearSessionTickets()
 	c.fast = &fastArmor{
 		cname:        cname,
 		realm:        realm,
@@ -383,6 +384,8 @@ func (c *KerberosClient) processFASTASRep(resp, armorKey []byte, armorEType, cli
 		return err
 	}
 
+	c.clearSessionTickets()
+	c.credentialTGT = true
 	c.tgtTicket = asRep.Ticket
 	c.tgtTicketRaw = asRep.TicketRaw
 	c.sessionKey = encASRep.Key.KeyValue

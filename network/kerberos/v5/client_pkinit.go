@@ -283,6 +283,8 @@ func (c *KerberosClient) processPKINITASRep(resp []byte, pkReq *pkinit.Request, 
 			continue
 		}
 
+		c.clearSessionTickets()
+		c.credentialTGT = false
 		c.tgtTicket = asRep.Ticket
 		c.tgtTicketRaw = asRep.TicketRaw
 		c.sessionKey = encASRep.Key.KeyValue
