@@ -102,6 +102,24 @@ func conflictsWithByteRange(held []heldByteRange, open *Open, bytes byteRange, e
 	return false
 }
 
+// locksIntersectAllocation reports whether a held lock precludes a new read
+// cache grant (MS-FSA 2.1.5.18). If allocation is unavailable, caching is declined.
+func (f *fileByteRangeLocks) locksIntersectAllocation(open *Open) bool {
+	if len(f.held) == 0 {
+		return false
+	}
+	attr, err := open.file.Stat()
+	if err != nil || attr.AllocationSize < 0 {
+		return true
+	}
+	for _, lock := range f.held {
+		if lock.bytes.offset < uint64(attr.AllocationSize) {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fileByteRangeLocks) acquire(c *Connection, open *Open, elements []commands.LockElement) nt_status.NT_STATUS {
 	if len(elements) > c.server.config.MaxLocksPerConnection-c.locksHeld {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
@@ -113,6 +131,7 @@ func (f *fileByteRangeLocks) acquire(c *Connection, open *Open, elements []comma
 	for _, element := range elements {
 		bytes := byteRange{offset: element.Offset, length: element.Length}
 		exclusive := element.Flags&commands.SMB2_LOCKFLAG_EXCLUSIVE_LOCK != 0
+		c.server.oplocks.breakForLock(open, bytes.offset)
 		if conflictsWithByteRange(ranges, open, bytes, exclusive, true) {
 			// A conflict rolls back only the locks from this request.
 			clear(ranges[before:])
@@ -150,7 +169,7 @@ func (f *fileByteRangeLocks) unlock(c *Connection, open *Open, elements []comman
 	released := len(f.held) != len(ranges)
 	f.held = ranges
 	if released {
-		f.grantPending()
+		f.grantPending(c.server.oplocks)
 	}
 	return status
 }
@@ -163,7 +182,7 @@ func (t *byteRangeLocks) closeOpen(c *Connection, open *Open) {
 	released := before - len(f.held)
 	c.locksHeld -= released
 	if released != 0 {
-		f.grantPending()
+		f.grantPending(c.server.oplocks)
 	}
 	f.mutex.Unlock()
 

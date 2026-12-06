@@ -56,7 +56,7 @@ func (c *Connection) waitForByteRange(r *request, resp *response, open *Open, el
 	file.mutex.Lock()
 	file.pending = append(file.pending, p)
 	// A release can fall between the initial conflict and queue insertion.
-	file.grantPending()
+	file.grantPending(c.server.oplocks)
 	file.mutex.Unlock()
 
 	interimSent := make(chan struct{})
@@ -90,12 +90,15 @@ func (c *Connection) waitForByteRange(r *request, resp *response, open *Open, el
 
 // grantPending tries the file's waiters in order while the file mutex is held.
 // Completion signals a waiter without sending on a client transport here.
-func (f *fileByteRangeLocks) grantPending() {
+func (f *fileByteRangeLocks) grantPending(oplocks *oplockTable) {
 	f.pending = slices.DeleteFunc(f.pending, func(p *pendingByteRangeLock) bool {
 		lock := p.lock
 		if conflictsWithByteRange(f.held, lock.owner, lock.bytes, lock.exclusive, true) {
 			return false
 		}
+		// A cache grant may have arrived after the original request started
+		// waiting, while the conflicting range was outside allocation.
+		oplocks.breakForLock(lock.owner, lock.bytes.offset)
 		f.held = append(f.held, lock)
 		p.finish(nt_status.NT_STATUS_SUCCESS)
 		return true

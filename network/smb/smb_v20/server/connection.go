@@ -106,7 +106,7 @@ type response struct {
 	asyncID uint64
 	// sign signs the response with session's key, when it has one.
 	sign bool
-	// onSent receives the response bytes as sent, for the pre-auth hash.
+	// onSent receives the response bytes after they are sent.
 	onSent func(wire []byte)
 }
 
