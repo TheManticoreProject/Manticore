@@ -1,10 +1,7 @@
 package ldap
 
 import (
-	"crypto/tls"
-	"crypto/x509"
 	"fmt"
-	"net"
 	"sync"
 
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
@@ -49,13 +46,15 @@ type Session struct {
 	credentials *credentials.Credentials
 	// Config
 	useldaps    bool
+	startTLS    bool
 	usekerberos bool
-	// tlsSkipVerify disables certificate verification for LDAPS when explicitly set.
+	// tlsSkipVerify disables certificate verification when explicitly set.
 	tlsSkipVerify bool
 	// gssapiLayer is the SASL GSSAPI security layer to negotiate for Kerberos
 	// binds (RFC 4752 §3.1). It defaults to confidentiality over plain TCP
 	// and to no additional SASL layer over TLS.
-	gssapiLayer byte
+	gssapiLayer         byte
+	gssapiLayerSelected bool
 	// spnHostname overrides the hostname used to build the ldap/<host> service
 	// principal name for the Kerberos bind. It is empty by default, in which case
 	// the SPN is built from host. Set it (via SetKerberosSPNHostname) when host is
@@ -159,6 +158,7 @@ func NewSessionFromConn(conn *ldap.Conn) *Session {
 // verified on receipt. It must be called before Connect.
 func (s *Session) SetGSSAPISigning() {
 	s.gssapiLayer = saslLayerIntegrity
+	s.gssapiLayerSelected = true
 }
 
 // SetGSSAPISealing requests the RFC 4752 confidentiality (sealing) security layer
@@ -166,10 +166,18 @@ func (s *Session) SetGSSAPISigning() {
 // implies integrity). It must be called before Connect.
 func (s *Session) SetGSSAPISealing() {
 	s.gssapiLayer = saslLayerConfidentiality
+	s.gssapiLayerSelected = true
 }
 
-// SetTLSSkipVerify controls whether the server certificate is verified when
-// establishing an LDAPS connection.
+// SetStartTLS requests a TLS upgrade on the LDAP port before authentication.
+// Call it before Connect. Active Directory uses TLS alone for message security
+// after the upgrade, so explicit Kerberos signing or sealing is incompatible.
+func (s *Session) SetStartTLS(enable bool) {
+	s.startTLS = enable
+}
+
+// SetTLSSkipVerify controls verification of the server certificate over LDAPS
+// or StartTLS.
 //
 // Parameters:
 //
@@ -236,9 +244,8 @@ func (s *Session) kerberosSPNHostname() string {
 	return s.host
 }
 
-// Connect establishes a connection to the LDAP server. It supports both regular LDAP and LDAPS connections,
-// and can optionally use Kerberos for authentication.
-// Simple password binds require LDAPS.
+// Connect establishes an LDAP, LDAPS, or StartTLS connection and binds.
+// Simple password binds require a TLS connection.
 //
 // Returns:
 //
@@ -258,42 +265,26 @@ func (s *Session) kerberosSPNHostname() string {
 //		logger.Warn(fmt.Sprintf("Error connecting to LDAP server: %s", err))
 //	}
 func (s *Session) Connect() (bool, error) {
-	if !s.useldaps && !s.usekerberos && s.credentials != nil &&
+	if s.useldaps && s.startTLS {
+		return false, fmt.Errorf("LDAP connection cannot use both direct LDAPS and StartTLS")
+	}
+	if s.startTLS && s.usekerberos && s.gssapiLayerSelected {
+		return false, fmt.Errorf("LDAP StartTLS cannot use SASL signing or sealing with Active Directory")
+	}
+	useTLS := s.useldaps || s.startTLS
+	if !useTLS && !s.usekerberos && s.credentials != nil &&
 		!s.credentials.CanPassTheHash() && s.credentials.GetPassword() != "" {
-		return false, fmt.Errorf("simple LDAP password bind requires TLS (use LDAPS or select Kerberos authentication)")
+		return false, fmt.Errorf("simple LDAP password bind requires TLS (use LDAPS, StartTLS, or select Kerberos authentication)")
 	}
 
-	var err error
-
-	// Dial the transport ourselves and interpose a SASL wrapper connection so a
-	// negotiated GSSAPI security layer (sign/seal) can be applied to every LDAP
-	// PDU after the bind. The server certificate is captured for LDAPS so a
-	// tls-server-end-point channel-binding token can be sent during the bind.
-	var rawConn net.Conn
-	var serverCert *x509.Certificate
-	if s.useldaps {
-		tlsConn, derr := tls.DialWithDialer(
-			&net.Dialer{Timeout: ldap.DefaultTimeout},
-			"tcp",
-			fmt.Sprintf("%s:%d", s.host, s.port),
-			&tls.Config{InsecureSkipVerify: s.tlsSkipVerify},
-		)
-		if derr != nil {
-			return false, fmt.Errorf("error connecting to LDAPS server: %s", derr)
-		}
-		if certs := tlsConn.ConnectionState().PeerCertificates; len(certs) > 0 {
-			serverCert = certs[0]
-		}
-		rawConn = tlsConn
-	} else {
-		rawConn, err = net.DialTimeout("tcp", fmt.Sprintf("%s:%d", s.host, s.port), ldap.DefaultTimeout)
-		if err != nil {
-			return false, fmt.Errorf("error connecting to LDAP server: %s", err)
-		}
+	// Install the SASL wrapper after the transport has finished any TLS upgrade.
+	rawConn, serverCert, err := s.dialTransport()
+	if err != nil {
+		return false, err
 	}
 
 	sc := newSASLConn(rawConn)
-	ldapConnection := ldap.NewConn(sc, s.useldaps)
+	ldapConnection := ldap.NewConn(sc, useTLS)
 	ldapConnection.Start()
 
 	// Use Kerberos
@@ -309,7 +300,10 @@ func (s *Session) Connect() (bool, error) {
 			return false, fmt.Errorf("error initializing Kerberos: %w", gerr)
 		}
 		gssClient.desiredLayer = s.gssapiLayer
-		// Over LDAPS, bind the GSSAPI context to the TLS channel (RFC 5929
+		if s.startTLS {
+			gssClient.desiredLayer = saslLayerNone
+		}
+		// Bind the GSSAPI context to the TLS channel (RFC 5929
 		// tls-server-end-point), which AD requires when channel binding is enforced.
 		if serverCert != nil {
 			gssClient.channelBindings = gssapi.GSSChannelBindings(tlsServerEndPointCBT(serverCert))
@@ -325,7 +319,7 @@ func (s *Session) Connect() (bool, error) {
 		if s.credentials.CanPassTheHash() {
 			// Bind with Pass the NT Hash using an NTLMSSP bind keyed on the NT hash,
 			// not a cleartext simple bind keyed on the password. The native NTLM
-			// client asserts the ldap/ SPN and, over LDAPS, binds the
+			// client asserts the ldap/ SPN and, over TLS, binds the
 			// authentication to the TLS channel (RFC 5929 tls-server-end-point),
 			// which a DC enforcing LDAP channel binding requires.
 			negotiator := &nativeNTLMNegotiator{
