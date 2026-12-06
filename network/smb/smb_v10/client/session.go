@@ -5,7 +5,6 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	spnego_ntlm_negotiate_flags "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message"
@@ -166,6 +165,7 @@ func (s *Session) SessionSetup() error {
 				s.Client.Workstation,
 				useUnicode,
 			)
+			authCtx.OmitNTLMNegotiateIdentity = true
 			// Pass-the-hash: when an NT hash is supplied, authenticate from it instead of the password.
 			authCtx.NTHash = s.Credentials.GetNTHash()
 
@@ -188,21 +188,13 @@ func (s *Session) SessionSetup() error {
 					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_128 |
 					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_56 |
 					spnego_ntlm_negotiate_flags.NTLMSSP_REQUEST_TARGET |
-					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_TARGET_INFO |
-					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_VERSION,
+					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_TARGET_INFO,
 			)
 			if useUnicode && !negotiateFlags.HasFlag(spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_UNICODE) {
 				negotiateFlags |= spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_UNICODE
 			}
 
-			v := &version.Version{
-				ProductMajorVersion: 5,
-				ProductMinorVersion: 1,
-				ProductBuild:        0,
-				Reserved:            [3]byte{0, 0, 0},
-				NTLMRevision:        version.NTLMSSP_REVISION_W2K3,
-			}
-			negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, v)
+			negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, nil)
 			if err != nil {
 				return fmt.Errorf("failed to create negotiate token: %v", err)
 			}

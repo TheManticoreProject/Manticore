@@ -5,7 +5,6 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	spnego_ntlm_negotiate_flags "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/securitymode"
@@ -64,6 +63,7 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 		c.Workstation,
 		true,
 	)
+	authCtx.OmitNTLMNegotiateIdentity = true
 	// Pass-the-hash: when an NT hash is supplied, authenticate from it instead of the password.
 	authCtx.NTHash = creds.GetNTHash()
 
@@ -84,18 +84,10 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 			// The server only offers it back in its CHALLENGE if it is requested
 			// here, and the AUTHENTICATE performs the exchange only when the
 			// CHALLENGE confirms it.
-			spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_KEY_EXCH |
-			spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_VERSION,
+			spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_KEY_EXCH,
 	)
-	v := &version.Version{
-		ProductMajorVersion: 6,
-		ProductMinorVersion: 1,
-		ProductBuild:        0,
-		Reserved:            [3]byte{0, 0, 0},
-		NTLMRevision:        version.NTLMSSP_REVISION_W2K3,
-	}
 
-	negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, v)
+	negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create NTLM negotiate token: %w", err)
 	}

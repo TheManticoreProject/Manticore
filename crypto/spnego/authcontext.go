@@ -43,6 +43,10 @@ type AuthContext struct {
 	// NTLM specific fields
 	NTLMChallenge *challenge.ChallengeMessage
 
+	// OmitNTLMNegotiateIdentity leaves DomainName and Workstation empty in the
+	// NTLM NEGOTIATE. The account identity is still sent in AUTHENTICATE.
+	OmitNTLMNegotiateIdentity bool
+
 	// NegotiateMessageBytes retains the raw NTLM NEGOTIATE_MESSAGE that was sent,
 	// so the AUTHENTICATE MIC can be computed over NEGOTIATE||CHALLENGE||AUTHENTICATE.
 	NegotiateMessageBytes []byte
