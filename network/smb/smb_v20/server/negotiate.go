@@ -10,6 +10,7 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	"github.com/TheManticoreProject/Manticore/logger"
+	"github.com/TheManticoreProject/Manticore/network/netbios/nbt"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
@@ -153,16 +154,18 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	// referral for an unknown path then returns STATUS_NOT_FOUND.
 	c.capabilities = capabilities.SMB2_GLOBAL_CAP_DFS
 	if dialectRank[revision] >= dialectRank[dialects.SMB2_DIALECT_2_1_0] || revision == dialects.SMB2_DIALECT_WILDCARD {
-		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_LEASING | capabilities.SMB2_GLOBAL_CAP_LARGE_MTU
+		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_LEASING
+		// NetBIOS Session Service uses single-credit I/O (MS-SMB2 3.3.5.4).
+		if _, netbios := c.transport.(*nbt.NBTTransport); !netbios {
+			c.capabilities |= capabilities.SMB2_GLOBAL_CAP_LARGE_MTU
+		}
 	}
 	if (revision == dialects.SMB2_DIALECT_3_0_0 || revision == dialects.SMB2_DIALECT_3_0_2) && c.cipher != 0 {
 		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_ENCRYPTION
 	}
 
-	maxRead, maxWrite := config.MaxReadSize, config.MaxWriteSize
-	if !c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
-		maxRead, maxWrite = min(maxRead, 1<<16), min(maxWrite, 1<<16)
-	}
+	maxRead := c.negotiatedIOLimit(config.MaxReadSize)
+	maxWrite := c.negotiatedIOLimit(config.MaxWriteSize)
 	c.maxTransactSize = max(maxRead, maxWrite)
 
 	resp := commands.NewNegotiateResponse()
@@ -177,6 +180,15 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	resp.SecurityBuffer = c.server.negotiateHint()
 	resp.Contexts = contexts
 	return resp
+}
+
+// negotiatedIOLimit is shared by NEGOTIATE and the handlers for the advertised
+// READ and WRITE limits, including on named pipes.
+func (c *Connection) negotiatedIOLimit(configured uint32) uint32 {
+	if c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
+		return configured
+	}
+	return min(configured, 1<<16)
 }
 
 // negotiateHint is the SPNEGO token listing the mechanisms the server accepts,
