@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/TheManticoreProject/Manticore/network/smb/internal/wirediff"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message"
 )
 
@@ -73,6 +74,10 @@ func TestNegotiateRequestMatchesTheRecording(t *testing.T) {
 	// The corpus predates the Windows-compatible ProcessId default. Normalize
 	// that intentional client evolution while retaining the historical capture.
 	binary.LittleEndian.PutUint32(want[32:36], windowsClientProcessID)
+
+	// The recorded client set multichannel without supporting session binding.
+	caps := binary.LittleEndian.Uint32(want[64+8 : 64+12])
+	binary.LittleEndian.PutUint32(want[64+8:64+12], caps&^uint32(capabilities.SMB2_GLOBAL_CAP_MULTI_CHANNEL))
 
 	// Normalize the two contexts retired since this capture. The client
 	// cannot decode compression and its TCP transport cannot offer QUIC

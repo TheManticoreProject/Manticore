@@ -3,6 +3,7 @@ package client
 import (
 	"crypto/rand"
 	"fmt"
+	"slices"
 
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
@@ -29,7 +30,10 @@ func (c *Client) Negotiate() error {
 	}
 	req.ClientGuid = c.ClientGuid
 	req.SecurityMode = profile.SecurityMode
-	req.Capabilities = profile.Capabilities
+	// MS-SMB2 2.2.3 reserves Capabilities for SMB 3.x offers.
+	if slices.ContainsFunc(req.Dialects, security.IsSMB3) {
+		req.Capabilities = profile.Capabilities
+	}
 
 	// Retain what was offered: the secure-negotiate validation performed after a
 	// tree connect replays these exact values for the server to confirm.
