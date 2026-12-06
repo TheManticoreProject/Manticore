@@ -26,6 +26,8 @@ const (
 	fileAttributeTagInformation = 35
 )
 
+const fileCompressionInformationSize = 16
+
 // volumeAttributes are the FileSystemAttributes claimed: case-preserved and
 // Unicode names, nothing this server does not implement.
 const volumeAttributes = 0x00000002 | 0x00000004
@@ -61,7 +63,15 @@ func (c *Connection) queryInfo(r *request, resp *response) nt_status.NT_STATUS {
 	variable := false
 	switch req.InfoType {
 	case commands.SMB2_0_INFO_FILE:
-		if infoclass.FileInformationClass(req.FileInfoClass) == infoclass.FileIdInformation &&
+		class := infoclass.FileInformationClass(req.FileInfoClass)
+		if class == infoclass.FileCompressionInformation {
+			if req.OutputBufferLength < fileCompressionInformationSize {
+				return nt_status.NT_STATUS_INFO_LENGTH_MISMATCH
+			}
+			encoded, status = encodeFileCompressionInformation(open)
+			break
+		}
+		if class == infoclass.FileIdInformation &&
 			!slices.ContainsFunc(c.server.config.Dialects, security.IsSMB3) {
 			return nt_status.NT_STATUS_NOT_SUPPORTED
 		}
@@ -195,6 +205,26 @@ func encodeFileIDInformation(open *Open, volumeID uint64) ([]byte, nt_status.NT_
 	encoded := make([]byte, 24)
 	binary.LittleEndian.PutUint64(encoded[:8], volumeID)
 	copy(encoded[8:], fileID[:])
+	return encoded, nt_status.NT_STATUS_SUCCESS
+}
+
+func encodeFileCompressionInformation(open *Open) ([]byte, nt_status.NT_STATUS) {
+	provider, ok := open.fs().(smb1.FileCompressionInformationProvider)
+	if !ok {
+		return nil, nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+	info, err := provider.FileCompressionInformation(open.currentPath(), open.file)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil, nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+	if err != nil {
+		return nil, smb1.StatusForFSError(err)
+	}
+	clear(info.Reserved[:])
+	encoded, err := info.Marshal()
+	if err != nil {
+		return nil, nt_status.NT_STATUS_INTERNAL_ERROR
+	}
 	return encoded, nt_status.NT_STATUS_SUCCESS
 }
 

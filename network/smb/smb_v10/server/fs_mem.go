@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -8,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/informationlevels"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/types"
 	"github.com/TheManticoreProject/Manticore/windows/filesystem"
 )
 
@@ -670,6 +673,23 @@ type memoryFile struct {
 	path string
 
 	closed bool
+}
+
+// FileCompressionInformation describes the memory backend's uncompressed data.
+func (fs *MemoryFileSystem) FileCompressionInformation(_ string, file File) (informationlevels.SMB_QUERY_FILE_COMRESSION_INFO, error) {
+	var info informationlevels.SMB_QUERY_FILE_COMRESSION_INFO
+	memory, ok := file.(*memoryFile)
+	if !ok || memory.fs != fs {
+		return info, errors.ErrUnsupported
+	}
+	attr, err := memory.Stat()
+	if err != nil {
+		return info, err
+	}
+	if !attr.IsDir {
+		info.Compressedfilesize = types.LARGE_INTEGER{QuadPart: uint64(attr.Size)}
+	}
+	return info, nil
 }
 
 // entry returns the handle's entry, reporting the failure a vanished file gives

@@ -31,6 +31,7 @@ const (
 	FileEndOfFileInformation       FileInformationClass = 20
 	FileAlternateNameInformation   FileInformationClass = 21
 	FileStreamInformation          FileInformationClass = 22
+	FileCompressionInformation     FileInformationClass = 28
 	FileNetworkOpenInformation     FileInformationClass = 34
 	FileIdBothDirectoryInformation FileInformationClass = 37
 	FileIdFullDirectoryInformation FileInformationClass = 38
