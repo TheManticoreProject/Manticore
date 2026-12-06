@@ -77,6 +77,58 @@ var local = []Interface{
 	{UUID: mustGUID("3a9ef155-691d-4449-8d05-09ad57031823"), Version: v(1, 0), Name: "TaskSchedulerPrivate", Title: "Private Task Scheduler Interface", Description: "Manages tasks and background execution state through the private Scheduler interface.", Executable: "schedsvc.dll", Service: "Schedule", Pipes: []string{`\pipe\atsvc`}},
 	{UUID: mustGUID("33d84484-3626-47ee-8c6f-e7e98b113be1"), Version: v(2, 0), Name: "WPTaskScheduler", Title: "WPTaskScheduler Interface", Description: "Manages schedules through the WPTaskScheduler component.", Executable: "WPTaskScheduler.dll", Service: "Schedule"},
 
+	// Background infrastructure work items and execution sessions.
+	{UUID: mustGUID("0d3e2735-cea0-4ecc-a9e2-41a2d81aed4e"), Version: v(1, 0), Name: "BackgroundWorkItemActivation", Title: "Background Work Item Activation", Description: "Activates and manages background work items.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("1b37ca91-76b1-4f5e-a3c7-2abfc61f2bb0"), Version: v(1, 0), Name: "BackgroundWorkItemRuntime", Title: "Background Work Item Runtime", Description: "Associates background work items with events and manages their runtime state.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("2d98a740-581d-41b9-aa0d-a88b9d5ce938"), Version: v(1, 0), Name: "BackgroundWorkItems", Title: "Background Work Items", Description: "Activates and manages background work items.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("8bfc3be1-6def-4e2d-af74-7c47cd0ade4a"), Version: v(1, 0), Name: "BackgroundWorkItemsForUser", Title: "Per-User Background Work Items", Description: "Activates work items and manages application state for a specified user.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("c605f9fb-f0a3-4e2a-a073-73560f8d9e3e"), Version: v(1, 0), Name: "BackgroundWorkItemSignal", Title: "Background Work Item Signal", Description: "Signals a background infrastructure event.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("2513bcbe-6cd4-4348-855e-7efb3c336dd3"), Version: v(1, 0), Name: "BackgroundTaskSessions", Title: "Background Task Sessions", Description: "Manages sessions and launches background tasks.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("2513bcbe-6cd4-4348-855e-7efb3c336dd3"), Version: v(2, 0), Name: "BackgroundTaskSessions", Title: "Background Task Sessions", Description: "Manages sessions and launches background tasks.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("20c40295-8dba-48e6-aebf-3e78ef3bb144"), Version: v(1, 0), Name: "BackgroundTaskSessionActivation", Title: "Background Task Session Activation", Description: "Manages sessions and launches background tasks.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("20c40295-8dba-48e6-aebf-3e78ef3bb144"), Version: v(2, 0), Name: "BackgroundTaskSessionActivation", Title: "Background Task Session Activation", Description: "Manages sessions and launches background tasks.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("857fb1be-084f-4fb5-b59c-4b2c4be5f0cf"), Version: v(1, 0), Name: "BackgroundTaskLaunchInfo", Title: "Background Task Launch Information", Description: "Queries background task launch information.", Executable: "bisrv.dll"},
+	{UUID: mustGUID("b8cadbaf-e84b-46b9-84f2-6f71c03f9e55"), Version: v(1, 0), Name: "BackgroundTaskLegacyExitCode", Title: "Background Task Legacy Exit Code", Description: "Reports the exit code of a legacy background task.", Executable: "bisrv.dll"},
+
+	// Modern execution and foreground activation.
+	{UUID: mustGUID("0fc77b1a-95d8-4a2e-a0c0-cff54237462b"), Version: v(0, 0), Name: "ForegroundActivationNotifications", Title: "Foreground Activation Notifications", Description: "Registers CoreUI endpoints for notifications about foreground activation.", Executable: "modernexecserver.dll"},
+	{UUID: mustGUID("8ec21e98-b5ce-4916-a3d6-449fa428a007"), Version: v(0, 0), Name: "ModernExecutionActivation", Title: "Modern Execution Activation", Description: "Registers CoreUI endpoints and launches tasks.", Executable: "modernexecserver.dll"},
+	{UUID: mustGUID("b1ef227e-dfa5-421e-82bb-67a6a129c496"), Version: v(0, 0), Name: "ModernExecutionState", Title: "Modern Execution State", Description: "Queries foreground activation and debugging state.", Executable: "modernexecserver.dll"},
+
+	// Process resource management and policy.
+	{UUID: mustGUID("1832bcf6-cab8-41d4-85d2-c9410764f75a"), Version: v(1, 0), Name: "ResourceManagerCore", Title: "Resource Manager Core", Description: "Connects to the resource manager and registers activity host callbacks.", Executable: "psmserviceexthost.dll"},
+	{UUID: mustGUID("2c7fd9ce-e706-4b40-b412-953107ef9bb0"), Version: v(0, 0), Name: "ProcessResourceManager", Title: "Process Resource Manager", Description: "Registers process resources and manages memory limits.", Executable: "psmserviceexthost.dll"},
+	{UUID: mustGUID("c521facf-09a9-42c5-b155-72388595cbf0"), Version: v(0, 0), Name: "ResourceManagerTransport", Title: "Resource Manager Transport", Description: "Connects to the resource manager and acquires resource sets.", Executable: "psmserviceexthost.dll"},
+	{UUID: mustGUID("4dace966-a243-4450-ae3f-9b7bcb5315b8"), Version: v(1, 0), Name: "GameModeResourceManager", Title: "Game Mode Resource Manager", Description: "Registers processes with the Game Mode resource manager.", Executable: "psmserviceexthost.dll"},
+	{UUID: mustGUID("4dace966-a243-4450-ae3f-9b7bcb5315b8"), Version: v(2, 0), Name: "GameModeResourceManager", Title: "Game Mode Resource Manager", Description: "Registers processes with the Game Mode resource manager.", Executable: "psmserviceexthost.dll"},
+	{UUID: mustGUID("55e6b932-1979-45d6-90c5-7f6270724112"), Version: v(1, 0), Name: "ResourcePolicy", Title: "Resource Policy", Description: "Queries and creates resource policies.", Executable: "resourcepolicyserver.dll"},
+	{UUID: mustGUID("76c217bc-c8b4-4201-a745-373ad9032b1a"), Version: v(1, 0), Name: "ApplicationEnergyUsage", Title: "Application Energy Usage", Description: "Queries and resets application energy usage statistics.", Executable: "resourcepolicyserver.dll"},
+	{UUID: mustGUID("88abcbc3-34ea-76ae-8215-767520655a23"), Version: v(0, 0), Name: "GameConfiguration", Title: "Game Configuration", Description: "Queries per-process game configuration data.", Executable: "resourcepolicyserver.dll"},
+
+	// Event and time brokers, plus background VoIP activity.
+	{UUID: mustGUID("697dcda9-3ba9-4eb2-9247-e11f1901b0d2"), Version: v(1, 0), Name: "SystemEventsBrokerEvents", Title: "System Events Broker Event Management", Description: "Creates and manages System Events Broker events.", Executable: "systemeventsbrokerserver.dll", Service: "SystemEventsBroker"},
+	{UUID: mustGUID("9b008953-f195-4bf9-bde0-4471971e58ed"), Version: v(1, 0), Name: "SystemEventsBrokerQuery", Title: "System Events Broker Event Queries", Description: "Enumerates System Events Broker events and queries their data.", Executable: "systemeventsbrokerserver.dll", Service: "SystemEventsBroker"},
+	{UUID: mustGUID("a500d4c6-0dd1-4543-bc0c-d5f93486eaf8"), Version: v(1, 0), Name: "TimeBrokerEvents", Title: "Time Broker Events", Description: "Enumerates and updates Time Broker events.", Executable: "timebrokerserver.dll", Service: "TimeBrokerSvc"},
+	{UUID: mustGUID("d09bdeb5-6171-4a34-bfe2-06fa82652568"), Version: v(1, 0), Name: "BrokerEventManagement", Title: "Broker Event Management", Description: "Manages events through the shared Broker Library.", Executable: "BrokerLib.dll"},
+	{UUID: mustGUID("fc48cd89-98d6-4628-9839-86f7a3e4161a"), Version: v(1, 0), Name: "VoIPBackgroundActivity", Title: "VoIP Background Activity", Description: "Manages background VoIP activity and call notifications.", Executable: "ACPBackgroundManagerPolicy.dll"},
+
+	// Windows Connection Manager.
+	{UUID: mustGUID("7aeb6705-3ae6-471a-882d-f39c109edc12"), Version: v(1, 0), Name: "OperatorDataPlan", Title: "Operator Data Plan", Description: "Reports mobile operator data-plan state and connection cost.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
+	{UUID: mustGUID("abfb6ca3-0c5e-4734-9285-0aee72fe8d1c"), Version: v(1, 0), Name: "WindowsConnectionManager", Title: "Windows Connection Manager", Description: "Opens Connection Manager handles and enumerates network interfaces.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
+	{UUID: mustGUID("b37f900a-eae4-4304-a2ab-12bb668c0188"), Version: v(1, 0), Name: "ConnectionManagerNotifications", Title: "Connection Manager Notifications", Description: "Registers for and reads Connection Manager notifications.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
+	{UUID: mustGUID("e7f76134-9ef5-4949-a2d6-3368cc0988f3"), Version: v(1, 0), Name: "ConnectionManagerStandby", Title: "Connection Manager Standby", Description: "Handles connected standby and network quiet state.", Executable: "wcmsvc.dll", Service: "Wcmsvc"},
+
+	// Diagnostic telemetry and print notifications.
+	{UUID: mustGUID("4c9dbf19-d39e-4bb9-90ee-8f7179b20283"), Version: v(1, 0), Name: "TelemetryScenarios", Title: "Telemetry Scenarios", Description: "Queries and escalates diagnostic telemetry scenarios.", Executable: "diagtrack.dll", Service: "DiagTrack"},
+	{UUID: mustGUID("e38f5360-8572-473e-b696-1b46873beeab"), Version: v(1, 0), Name: "TelemetryTenants", Title: "Telemetry Tenants", Description: "Registers diagnostic telemetry tenants and updates upload quotas.", Executable: "diagtrack.dll", Service: "DiagTrack"},
+	{UUID: mustGUID("4a452661-8290-4b36-8fbe-7f4093a94978"), Version: v(1, 0), Name: "IRPCAsyncNotifyChannel", Title: "Print Asynchronous Notification Channel", Description: "Creates and uses asynchronous print notification channels.", Executable: "spoolsv.exe", Service: "Spooler"},
+
+	// Session messaging, logon and network provider notifications.
+	{UUID: mustGUID("76f226c3-ec14-4325-8a99-6a46348418af"), Version: v(1, 0), Name: "WMsg", Title: "Windows Session Messaging", Description: "Exchanges messages and reconnection updates between Windows session processes.", Pipes: []string{`\pipe\InitShutdown`}},
+	{UUID: mustGUID("c9ac6db5-82b7-4e55-ae8a-e464ed7b4277"), Version: v(1, 0), Name: "SystemSessionNotifications", Title: "System Session Notifications", Description: "Dispatches connection, session creation, and screen saver notifications.", Executable: "SYSNTFY.dll", Pipes: []string{`\pipe\lsass`}},
+	{UUID: mustGUID("f3f09ffd-fbcf-4291-944d-70ad6e0e73bb"), Version: v(1, 0), Name: "LogonController", Title: "Logon Controller", Description: "Controls secure display and logon-related state.", Executable: "logoncontroller.dll"},
+	{UUID: mustGUID("3ca78105-a3a3-4a68-b458-1a606bab8fd6"), Version: v(1, 0), Name: "MultipleProviderNotification", Title: "Multiple Provider Notification", Description: "Coordinates interactive logon notifications for Windows network providers.", Executable: "mpnotify.exe"},
+
 	// Identified by name only; implementing image not well-established.
 	{UUID: mustGUID("c49a5a70-8a7f-4e70-ba16-1e8f1f193ef1"), Version: v(1, 0), Name: "AdhApis", Title: "Adh APIs", Description: "ADH (Application Deployment Helper) APIs."},
 	{UUID: mustGUID("8337aebc-5564-46fd-bc41-7798f18d2e4b"), Version: v(1, 0), Name: "DeviceCredentialManager", Title: "Device Credential Manager RPC Interface", Description: "Device credential manager."},
