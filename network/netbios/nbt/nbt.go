@@ -14,6 +14,9 @@ import (
 )
 
 const (
+	// MaxSessionMessageLength is the payload limit of the RFC 1002 17-bit length.
+	MaxSessionMessageLength = 0x1FFFF
+
 	// DefaultCalledName is the generic NetBIOS server name that some SMB
 	// servers accept in place of their configured machine name.
 	DefaultCalledName = "*SMBSERVER"
@@ -468,8 +471,8 @@ func (n *NBTTransport) Send(data []byte) (int, error) {
 	// Bit 0 of the FLAGS byte (E) is the length-extension bit and acts as the
 	// high-order 17th bit of LENGTH, so the payload may range from 0 to 131071.
 	length := len(data)
-	if length > 0x1FFFF {
-		return 0, fmt.Errorf("NetBIOS session message too large: %d bytes (max %d)", length, 0x1FFFF)
+	if length > MaxSessionMessageLength {
+		return 0, fmt.Errorf("NetBIOS session message too large: %d bytes (max %d)", length, MaxSessionMessageLength)
 	}
 
 	// Create NetBIOS header
