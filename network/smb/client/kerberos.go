@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	kerberos "github.com/TheManticoreProject/Manticore/network/kerberos/v5"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/credcache/ccache"
 	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/credcache/keytab"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 )
@@ -118,26 +120,77 @@ func newKerberosClient(creds *credentials.Credentials, kdcHost, reqSPN string) (
 }
 
 // loadCCache wires a ccache into kc for pass-the-ticket and returns the SPN the
-// SPNEGO exchange should target. A ccache may hold a ready service ticket
-// (e.g. produced by getST/pyGPOAbuse) instead of a TGT; when so, that ticket is
-// used directly (no TGT, no KDC round-trip, like impacket) and its own SPN is
-// returned so the preloaded ticket is the one presented. Otherwise the TGT is
-// loaded and reqSPN is kept (the service ticket is then obtained via GetTGS).
+// SPNEGO exchange should target. Expired service tickets are ignored, and the
+// credential is chosen in this order:
+//
+//  1. a service ticket for reqSPN itself, presented as is (no KDC round-trip);
+//  2. the TGT, from which GetTGS obtains a ticket for reqSPN;
+//  3. with no TGT, the first service ticket (e.g. one produced by
+//     getST/pyGPOAbuse under a short host name).
+//
+// A service ticket is presented under its own SPN, the key it is preloaded
+// under, so the SPNEGO exchange finds it even when reqSPN matched it loosely.
+// When a service ticket is used the TGT is not loaded, so kc can only reach
+// that service.
 func loadCCache(kc *kerberos.KerberosClient, path, reqSPN string) (string, error) {
-	// serviceTicketFromCCache with spn "" returns the first real (non-config)
-	// credential; use it directly when it is a service ticket rather than a TGT.
-	if st, err := kerberos.LoadServiceTicketFromCCacheFile(path, ""); err == nil {
-		if spn, ok := ccacheServiceSPN(st); ok {
-			if err := kc.LoadServiceTicket(st); err != nil {
-				return "", fmt.Errorf("kerberos: cannot load the service ticket from ccache %q: %w", path, err)
+	cc, err := ccache.Load(path)
+	if err != nil {
+		return "", fmt.Errorf("kerberos: cannot read ccache %q: %w", path, err)
+	}
+	usable := unexpiredServiceTickets(cc, time.Now())
+	if data, err := usable.Marshal(); err == nil {
+		want := []string{reqSPN}
+		if !ccacheHoldsTGT(cc) {
+			want = append(want, "")
+		}
+		for _, spn := range want {
+			st, err := kerberos.LoadServiceTicketFromCCacheBytes(data, spn)
+			if err != nil {
+				continue
 			}
-			return spn, nil
+			if stSPN, ok := ccacheServiceSPN(st); ok {
+				if err := kc.LoadServiceTicket(st); err != nil {
+					return "", fmt.Errorf("kerberos: cannot load the service ticket from ccache %q: %w", path, err)
+				}
+				return stSPN, nil
+			}
 		}
 	}
-	if err := kc.LoadTGTFromCCacheFile(path); err != nil {
+	if err := kc.LoadTGTFromCCache(cc); err != nil {
 		return "", fmt.Errorf("kerberos: cannot load the TGT from ccache %q: %w", path, err)
 	}
 	return reqSPN, nil
+}
+
+// unexpiredServiceTickets returns a copy of cc holding only its service
+// tickets (no krbtgt entries) whose end time has not passed.
+func unexpiredServiceTickets(cc *ccache.CCache, now time.Time) *ccache.CCache {
+	out := *cc
+	out.Credentials = nil
+	for _, cr := range cc.Credentials {
+		if len(cr.Server.Components) > 0 && strings.EqualFold(cr.Server.Components[0], "krbtgt") {
+			continue
+		}
+		if cr.EndTime != 0 && int64(cr.EndTime) <= now.Unix() {
+			continue
+		}
+		out.Credentials = append(out.Credentials, cr)
+	}
+	return &out
+}
+
+// ccacheHoldsTGT reports whether cc holds a krbtgt ticket, skipping MIT
+// configuration entries.
+func ccacheHoldsTGT(cc *ccache.CCache) bool {
+	for _, cr := range cc.Credentials {
+		if len(cr.Ticket) == 0 || cr.Server.Realm == "X-CACHECONF:" {
+			continue
+		}
+		if len(cr.Server.Components) > 0 && strings.EqualFold(cr.Server.Components[0], "krbtgt") {
+			return true
+		}
+	}
+	return false
 }
 
 // ccacheServiceSPN reports whether st is a usable service ticket (a well-formed
