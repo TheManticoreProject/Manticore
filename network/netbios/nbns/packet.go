@@ -29,16 +29,24 @@ const (
 // the historical single-label wire form.
 func marshalName(n *NetBIOSName) ([]byte, error) {
 	var encoded string
-	if strings.HasPrefix(n.Name, "*") {
+	if n.Name == "*" || n.Name == nodeStatusWildcardName {
 		// The reserved "*" wildcard name (RFC 1002 4.2.17) is NUL-padded rather
 		// than space-padded and begins with '*', which FirstLevelEncode rejects;
 		// encode it directly through the shared wildcard codec so a NODE STATUS
 		// RESPONSE can echo the wildcard question name it decoded from the
-		// request. The wildcard carries no scope.
+		// request, including the scope labels when supplied.
 		encoded = encodedWildcardName()
+		if n.ScopeID != "" {
+			if !isValidDomainName(n.ScopeID) {
+				return nil, fmt.Errorf("invalid scope ID format")
+			}
+			encoded += "." + n.ScopeID
+		}
 	} else {
+		// A leading asterisk can also be part of a locally registered name
+		// (MS-NBTE 3.1.4.1). Encode its actual bytes and normal space padding.
 		var err error
-		encoded, err = n.FirstLevelEncode()
+		encoded, err = n.firstLevelEncode(true)
 		if err != nil {
 			return nil, err
 		}
@@ -120,7 +128,13 @@ func unmarshalName(data []byte, offset int) (*NetBIOSName, int, error) {
 			return nil, 0, fmt.Errorf("truncated label")
 		}
 
-		labels = append(labels, string(data[pos:pos+length]))
+		label := string(data[pos : pos+length])
+		// A NetBIOS label cannot contain the separator used to join labels
+		// into their first-level representation (RFC 1001 section 14.1).
+		if strings.ContainsRune(label, '.') {
+			return nil, 0, fmt.Errorf("period inside NetBIOS label")
+		}
+		labels = append(labels, label)
 		if !followed {
 			consumed += length
 		}

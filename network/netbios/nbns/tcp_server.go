@@ -175,6 +175,9 @@ func (s *TCPServer) handleConnection(conn net.Conn) {
 				log.Printf("Failed to handle message: %v", err)
 				return
 			}
+			if response == nil {
+				continue
+			}
 
 			// Send response length
 			if err := conn.SetWriteDeadline(time.Now().Add(TCPWriteTimeout)); err != nil {
@@ -198,7 +201,8 @@ func (s *TCPServer) handleConnection(conn net.Conn) {
 	}
 }
 
-// handleMessage processes a single message and returns the response
+// handleMessage returns the response to a single message. A nil response
+// without an error means the request was ignored.
 func (s *TCPServer) handleMessage(data []byte) ([]byte, error) {
 	var packet NBNSPacket
 	bytesRead, err := packet.Unmarshal(data)
@@ -222,7 +226,9 @@ func (s *TCPServer) handleMessage(data []byte) ([]byte, error) {
 	// Process based on operation code. The TCP path returns a single framed
 	// response, so no intermediate WACK is emitted (sendWACK is nil); the
 	// challenge still runs. The opcode switch is shared with the UDP responder.
-	s.handlers.dispatch(&packet, response, nil)
+	if !s.handlers.dispatch(&packet, response, nil) {
+		return nil, nil
+	}
 
 	return response.Marshal()
 }

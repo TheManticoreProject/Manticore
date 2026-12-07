@@ -8,7 +8,6 @@ import (
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/codes"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/command_interface"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header/flags"
@@ -24,6 +23,7 @@ type pendingNotify struct {
 	asyncID   uint64
 	messageID uint64
 	session   *Session
+	conn      *Connection
 	once      sync.Once
 	stopped   chan struct{}
 	reply     func(nt_status.NT_STATUS, command_interface.CommandInterface)
@@ -68,24 +68,46 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 	if c.pendingNotifies() >= c.server.config.MaxNotifiesPerConnection {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 	}
-	changes, stopWatch, err := watcher.Watch(open.currentPath(), req.Flags&commands.SMB2_WATCH_TREE != 0)
+	path, unlock, err := open.lockBackendPath()
+	if err != nil {
+		return smb1.StatusForFSError(err)
+	}
+	generation := open.pathGeneration
+	changes, stopWatch, err := watcher.Watch(path, req.Flags&commands.SMB2_WATCH_TREE != 0)
+	unlock()
 	if err != nil {
 		return smb1.StatusForFSError(err)
 	}
 
 	c.nextAsyncID++
+	interimSent := make(chan struct{})
+	reply := c.asyncReplier(r, c.nextAsyncID)
+	if r.session.shared != nil {
+		send := reply
+		reply = func(status nt_status.NT_STATUS, body command_interface.CommandInterface) {
+			// Another channel can close the open before this transport sends
+			// STATUS_PENDING. Queue its completion without blocking that close.
+			go func() {
+				select {
+				case <-interimSent:
+					send(status, body)
+				case <-c.done:
+				}
+			}()
+		}
+	}
 	p := &pendingNotify{
 		asyncID:   c.nextAsyncID,
 		messageID: r.header.MessageId,
 		session:   r.session,
+		conn:      c,
 		stopped:   make(chan struct{}),
-		reply:     c.asyncReplier(r, c.nextAsyncID),
+		reply:     reply,
 	}
 	c.trackNotify(open, p)
 
 	// The final response must not overtake the interim one (MS-SMB2 3.3.4.2), so
 	// the watch only starts reporting once the interim response is on the wire.
-	interimSent := make(chan struct{})
 	resp.onSent = func([]byte) { close(interimSent) }
 
 	go func() {
@@ -105,7 +127,17 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 					return
 				}
 				if admits(req.CompletionFilter, change) {
+					// A native polling watch holds a pathname. After a rename,
+					// updates from that watch can describe a replacement entry.
+					lock := &open.tree.namespace().pathMutex
+					lock.RLock()
+					if open.tree.nativeRoot != nil && open.pathGeneration != generation {
+						lock.RUnlock()
+						p.finish(nt_status.NT_STATUS_NOTIFY_CLEANUP, commands.NewChangeNotifyResponse())
+						return
+					}
 					status, body := notification(change, changes, req.CompletionFilter, int(req.OutputBufferLength))
+					lock.RUnlock()
 					p.finish(status, body)
 					return
 				}
@@ -113,7 +145,7 @@ func (c *Connection) changeNotify(r *request, resp *response) nt_status.NT_STATU
 		}
 	}()
 
-	logger.Debugf("SMB2 server: %s watching %q (filter 0x%x) as CHANGE_NOTIFY %d", c.remote, open.currentPath(), req.CompletionFilter, p.asyncID)
+	logger.Debugf("SMB2 server: %s watching %q (filter 0x%x) as CHANGE_NOTIFY %d", c.remote, path, req.CompletionFilter, p.asyncID)
 	resp.asyncID = p.asyncID
 	return nt_status.NT_STATUS_PENDING
 }
@@ -124,7 +156,9 @@ func (c *Connection) trackNotify(open *Open, p *pendingNotify) {
 	kept := open.notifies[:0]
 	for _, other := range open.notifies {
 		if other.finished() {
-			delete(c.notifies, other.asyncID)
+			if other.conn == c {
+				delete(c.notifies, other.asyncID)
+			}
 		} else {
 			kept = append(kept, other)
 		}
@@ -156,12 +190,15 @@ func (c *Connection) cancel(h *header.Header, session *Session) {
 			p.finish(nt_status.NT_STATUS_CANCELLED, nil)
 		}
 	}
+	c.cancelByteRangeLocks(h, session)
 }
 
 // cleanupNotifies completes the requests pending on a handle being closed.
 func (c *Connection) cleanupNotifies(open *Open) {
 	for _, p := range open.notifies {
-		delete(c.notifies, p.asyncID)
+		if p.conn == c {
+			delete(c.notifies, p.asyncID)
+		}
 		p.finish(nt_status.NT_STATUS_NOTIFY_CLEANUP, commands.NewChangeNotifyResponse())
 	}
 	open.notifies = nil
@@ -172,19 +209,26 @@ func (c *Connection) cleanupNotifies(open *Open) {
 // from any goroutine.
 func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_STATUS, command_interface.CommandInterface) {
 	session, messageID, charge := r.session, r.header.MessageId, r.header.CreditCharge
+	command := r.header.Command
 	sign := r.header.Flags.IsSigned() || session.signingRequired
+	key := c.signingKey(session)
 	var encryptedBy *Session
 	if r.encrypted {
 		encryptedBy = session
 	}
 
 	return func(status nt_status.NT_STATUS, body command_interface.CommandInterface) {
-		logger.Debugf("SMB2 server: %s CHANGE_NOTIFY %d completed with %s", c.remote, asyncID, status)
+		select {
+		case <-c.done:
+			return
+		default:
+		}
+		logger.Debugf("SMB2 server: %s %s %d completed with %s", c.remote, command, asyncID, status)
 		if body == nil {
-			body = commands.NewErrorResponse(codes.SMB2_CHANGE_NOTIFY)
+			body = commands.NewErrorResponse(command)
 		}
 		h := header.NewHeader()
-		h.Command = codes.SMB2_CHANGE_NOTIFY
+		h.Command = command
 		h.Status = uint32(status)
 		h.Flags = flags.SMB2_FLAGS_SERVER_TO_REDIR | flags.SMB2_FLAGS_ASYNC_COMMAND
 		h.MessageId = messageID
@@ -192,9 +236,9 @@ func (c *Connection) asyncReplier(r *request, asyncID uint64) func(nt_status.NT_
 		h.SessionId = session.id
 		h.CreditCharge = charge
 
-		resp := &response{header: h, command: body, session: session, sign: sign}
+		resp := &response{header: h, command: body, session: session, sign: sign, signingKey: key}
 		if err := c.sendResponses([]*response{resp}, encryptedBy); err != nil {
-			logger.Debugf("SMB2 server: failed to complete a CHANGE_NOTIFY for %s: %v", c.remote, err)
+			logger.Debugf("SMB2 server: failed to complete %s for %s: %v", command, c.remote, err)
 		}
 	}
 }

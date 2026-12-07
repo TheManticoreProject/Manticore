@@ -293,7 +293,7 @@ func (c *Client) CreateQueryInfoClose(path string, desiredAccess, shareAccess, c
 	query.InfoType = types.UCHAR(infoType)
 	query.FileInfoClass = types.UCHAR(fileInfoClass)
 	query.AdditionalInformation = types.ULONG(additionalInformation)
-	query.OutputBufferLength = types.ULONG(c.compoundQueryOutputLength())
+	query.OutputBufferLength = types.ULONG(queryInfoOutputLength(infoType, fileInfoClass, c.compoundQueryOutputLength()))
 	query.FileId = relatedFileId
 	queryMsg := c.newRequest(query)
 	queryMsg.Header.AddFlags(flags.SMB2_FLAGS_RELATED_OPERATIONS)

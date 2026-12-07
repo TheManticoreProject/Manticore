@@ -72,7 +72,11 @@ func (c *SessionSetupResponse) Unmarshal(data []byte) (int, error) {
 		return 0, fmt.Errorf("data too short to unmarshal SMB2 SESSION_SETUP Response: have %d bytes, need at least %d", len(data), sessionSetupResponseFixedSize)
 	}
 
-	c.StructureSize = binary.LittleEndian.Uint16(data[0:2])
+	structureSize := binary.LittleEndian.Uint16(data[0:2])
+	if structureSize != SessionSetupResponseStructureSize {
+		return 0, fmt.Errorf("invalid SMB2 SESSION_SETUP Response structure size: got %d, want %d", structureSize, SessionSetupResponseStructureSize)
+	}
+	c.StructureSize = structureSize
 	c.SessionFlags = binary.LittleEndian.Uint16(data[2:4])
 	securityBufferOffset := int(binary.LittleEndian.Uint16(data[4:6]))
 	securityBufferLength := int(binary.LittleEndian.Uint16(data[6:8]))

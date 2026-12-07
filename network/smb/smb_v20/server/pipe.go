@@ -1,12 +1,16 @@
 package server
 
 import (
+	"fmt"
+	"net"
 	"sort"
 	"strings"
 
 	"github.com/TheManticoreProject/Manticore/logger"
 	smb1 "github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server/rpcpipe"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/createcontext"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/codes"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
@@ -127,9 +131,15 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 	if c.server.pipes == nil {
 		return nt_status.NT_STATUS_OBJECT_NAME_NOT_FOUND
 	}
-	if len(c.opens) >= c.server.config.MaxOpensPerConnection {
+	if !c.adjustOpenCount(r.session, 1) {
 		return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 	}
+	published := false
+	defer func() {
+		if !published {
+			c.adjustOpenCount(r.session, -1)
+		}
+	}()
 	name := strings.Trim(strings.ReplaceAll(req.Name, "/", `\`), `\`)
 	if upper := strings.ToUpper(name); strings.HasPrefix(upper, `PIPE\`) {
 		name = name[len(`PIPE\`):]
@@ -138,7 +148,13 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 		return nt_status.NT_STATUS_OBJECT_NAME_INVALID
 	}
 
-	session, err := c.server.pipes.OpenPipe(name)
+	var session smb1.PipeSession
+	var err error
+	if handler, ok := c.server.pipes.(smb1.PeerPipeHandler); ok {
+		session, err = handler.OpenPipeForPeer(name, c.pipePeer(r.session))
+	} else {
+		session, err = c.server.pipes.OpenPipe(name)
+	}
 	if err != nil {
 		logger.Debugf("SMB2 server: %s could not open pipe %q: %v", c.remote, name, err)
 		return statusForPipeError(err)
@@ -149,24 +165,51 @@ func (c *Connection) createPipe(r *request, resp *response, req *commands.Create
 		access: req.DesiredAccess, shareAccess: req.ShareAccess,
 		pipe: &pipeOpen{name: name, session: session},
 	}
-	open.id, open.persistent = c.newFileID()
-	c.opens[open.id] = open
+	open.id, open.persistent = c.newFileID(r.session)
+	c.addOpen(open)
+	published = true
 	r.fileID = open.fileID()
 
 	answer := commands.NewCreateResponse()
 	answer.CreateAction = fileOpened
 	answer.FileAttributes = fileflags.FILE_ATTRIBUTE_NORMAL
 	answer.FileId = open.fileID()
+	requestContexts, _ := createcontext.Parse(req.CreateContexts)
+	maximalAccess, requested := maximalAccessContext(requestContexts, answer.ChangeTime, func() (uint32, nt_status.NT_STATUS) {
+		if provider, ok := session.(interface{ MaximalAccess() uint32 }); ok {
+			return provider.MaximalAccess(), nt_status.NT_STATUS_SUCCESS
+		}
+		return 0, nt_status.NT_STATUS_NOT_SUPPORTED
+	})
+	if requested {
+		answer.CreateContexts, _ = createcontext.Marshal([]createcontext.CreateContext{maximalAccess})
+	}
 	resp.command = answer
 	logger.Debugf("SMB2 server: %s opened pipe %q", c.remote, name)
 	return nt_status.NT_STATUS_SUCCESS
+}
+
+// pipePeer identifies a client machine across authenticated SMB2 sessions
+// using the machine GUID from NEGOTIATE (MS-SMB2 3.3.1.7) and the TCP peer.
+// Without a machine identity, only opens on the same SMB session can join.
+func (c *Connection) pipePeer(session *Session) string {
+	if session == nil {
+		return ""
+	}
+	if !session.IsGuest && !session.IsAnonymous &&
+		c.dialect >= dialects.SMB2_DIALECT_2_1_0 && c.clientGUID != ([16]byte{}) {
+		if addr, ok := c.remote.(*net.TCPAddr); ok && len(addr.IP) != 0 {
+			return fmt.Sprintf("smb2:%x:%s", c.clientGUID, addr.IP)
+		}
+	}
+	return fmt.Sprintf("smb2-session:%p", session)
 }
 
 // readPipe answers a READ on a pipe handle with the next part of the current
 // message. A read shorter than the message returns its first part with
 // STATUS_BUFFER_OVERFLOW, and the client reads the rest next.
 func (c *Connection) readPipe(open *Open, req *commands.ReadRequest, resp *response) nt_status.NT_STATUS {
-	if req.Length > c.server.config.MaxReadSize {
+	if req.Length > c.negotiatedReadLimit() {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	chunk, continues := open.pipe.nextMessage(int(req.Length))
@@ -182,7 +225,7 @@ func (c *Connection) readPipe(open *Open, req *commands.ReadRequest, resp *respo
 // writePipe answers a WRITE on a pipe handle by handing the data to the session
 // as one message. Its answer is kept on the handle for the reads that follow.
 func (c *Connection) writePipe(open *Open, req *commands.WriteRequest, resp *response) nt_status.NT_STATUS {
-	if uint32(len(req.Data)) > c.server.config.MaxWriteSize {
+	if uint32(len(req.Data)) > c.negotiatedWriteLimit() {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 	if len(req.Data) > 0 {

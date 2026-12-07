@@ -10,7 +10,7 @@
 // Served: the SMB1 to SMB2 negotiate upgrade, every dialect from 2.0.2 to 3.1.1
 // with the 3.1.1 negotiate contexts and pre-authentication integrity, NTLM and
 // Kerberos session setup over SPNEGO with guest and anonymous policies, tree
-// connect, CREATE, CLOSE, READ, WRITE, FLUSH, QUERY_INFO, SET_INFO,
+// connect, CREATE, CLOSE, READ, WRITE, FLUSH, byte-range LOCK, QUERY_INFO, SET_INFO,
 // QUERY_DIRECTORY, CHANGE_NOTIFY (through a FileSystem that implements the SMB1
 // package's Watcher), CANCEL, ECHO, compounded requests, credits, signing (HMAC-SHA256,
 // AES-CMAC, AES-GMAC), TRANSFORM_HEADER encryption (AES-CCM and AES-GCM) and the
@@ -21,19 +21,19 @@
 // and an open whose share mode conflicts with another is refused with
 // STATUS_SHARING_VIOLATION.
 //
-// Oplocks are granted at level II and leases with read caching only, and broken
-// with a server-initiated notification when another handle changes the file.
+// Oplocks are granted at level II and leases with read caching only. Byte-range
+// locks inside a file's allocation prevent new grants and break incompatible
+// grants, as do changes through other handles. These breaks do not wait for
+// acknowledgments. Unsolicited acknowledgments return a protocol error.
 //
 // A Handler chain runs before the built-in dispatch, as in the SMB1 server, so a
 // caller can observe or answer any request — CaptureHandler uses it to harvest
 // NTLM responses — and ServeConn serves an already established transport, for a
 // proxy that owns the socket.
 //
-// Not implemented: LOCK and the security-descriptor info classes are answered
-// STATUS_NOT_SUPPORTED; a pipe handle answers no command but READ, WRITE,
-// IOCTL and CLOSE; multichannel session binding is refused with STATUS_REQUEST_NOT_ACCEPTED; and
-// the durable-handle create contexts are ignored, so the open is granted as an
-// ordinary handle.
+// Contended single-range LOCK requests can wait asynchronously. Pipe handles accept READ, WRITE,
+// IOCTL and CLOSE. Multichannel session binding returns STATUS_REQUEST_NOT_ACCEPTED.
+// Durable-handle create contexts result in ordinary handles.
 //
 // Source: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/
 package server

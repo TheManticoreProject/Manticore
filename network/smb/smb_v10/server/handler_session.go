@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/challenge"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -87,19 +86,23 @@ func (c *Connection) beginAuthentication(w ResponseWriter, request *commands.Ses
 		return nt_status.NT_STATUS_TOO_MANY_SESSIONS
 	}
 
-	targetInfo, err := c.Server.targetInfo()
+	config := c.Server.config
+	accept, err := spnego.NewLocalAcceptContext(targetinfo.ServerNames{
+		NetBIOSComputerName: config.ServerName,
+		NetBIOSDomainName:   config.DomainName,
+		DNSComputerName:     config.DNSComputerName,
+		DNSDomainName:       config.DNSDomainName,
+		DNSForestName:       config.DNSForestName,
+	})
 	if err != nil {
 		logger.Errorf("SMB1 server: failed to build the TargetInfo for %s: %v", c.Remote, err)
 		c.uids.Release(uid)
 		return nt_status.NT_STATUS_UNSUCCESSFUL
 	}
 
-	// The NetBIOS domain names the target, since that is what a client resolves
-	// an account against.
-	accept := spnego.NewAcceptContext(c.Server.config.DomainName, challenge.TargetTypeDomain, targetInfo)
-	accept.CredentialLookup = c.Server.config.Authenticator
-	if c.Server.config.OnAcceptContext != nil {
-		c.Server.config.OnAcceptContext(accept)
+	accept.CredentialLookup = config.Authenticator
+	if config.OnAcceptContext != nil {
+		config.OnAcceptContext(accept)
 	}
 
 	challengeBlob, err := accept.AcceptNegotiateToken([]byte(request.SecurityBlob))
@@ -373,20 +376,4 @@ func encodeNativeString(value string, useUnicode bool) []types.UCHAR {
 		return append(utf16.EncodeUTF16LE(value), 0x00, 0x00)
 	}
 	return append([]types.UCHAR(value), 0x00)
-}
-
-// targetInfo composes the AV_PAIR list advertised in the CHALLENGE.
-//
-// No MsvAvTimestamp is included. Supplying one obliges the client to carry a MIC
-// over the whole exchange; the acceptor can verify one, but requiring it costs
-// interoperability with clients that handle it poorly and gains nothing that
-// signing does not already give.
-func (s *Server) targetInfo() ([]byte, error) {
-	return targetinfo.BuildServerTargetInfo(
-		s.config.ServerName,
-		s.config.DomainName,
-		s.config.DNSComputerName,
-		s.config.DNSDomainName,
-		nil,
-	)
 }

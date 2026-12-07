@@ -1,13 +1,16 @@
 package spnego
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/authenticate"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/challenge"
+	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
+	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 )
 
 // decodeNTHash decodes a hex-encoded NT hash (32 hex characters) into the 16-byte array
@@ -95,6 +98,33 @@ func (ctx *AuthContext) processChallengeInnerTokenNTLM(innerToken []byte) ([]byt
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to create NTLM AUTHENTICATE message: %v", err)
+	}
+
+	// Report only the session protection agreed to by both peers. The NTLM
+	// NEGOTIATE flags follow its 12-byte signature and message type.
+	const protection = flags.NTLMSSP_NEGOTIATE_SIGN | flags.NTLMSSP_NEGOTIATE_SEAL | flags.NTLMSSP_NEGOTIATE_ALWAYS_SIGN
+	selected := challenge.NegotiateFlags
+	raw := ctx.NegotiateMessageBytes
+	if len(raw) >= 16 {
+		selected &= flags.NegotiateFlags(binary.LittleEndian.Uint32(raw[12:16]))
+	}
+	ntlmAuth.NegotiateFlags &^= protection &^ selected
+	// The optional debug Version describes this client and must agree with
+	// the Version offered in NEGOTIATE. An unnegotiated Version slot is zero.
+	if len(raw) >= 16 && selected.HasFlag(flags.NTLMSSP_NEGOTIATE_VERSION) {
+		const versionOffset = 32
+		if len(raw) < versionOffset+8 {
+			return nil, fmt.Errorf("NTLM NEGOTIATE is missing its advertised Version")
+		}
+		var clientVersion version.Version
+		if _, err := clientVersion.Unmarshal(raw[versionOffset : versionOffset+8]); err != nil {
+			return nil, fmt.Errorf("decode NTLM NEGOTIATE Version: %w", err)
+		}
+		ntlmAuth.Version = &clientVersion
+	} else {
+		ntlmAuth.NegotiateFlags &^= flags.NTLMSSP_NEGOTIATE_VERSION
+		ntlmAuth.Version = nil
+		ntlmAuth.IncludeZeroVersion = true
 	}
 
 	// Retain the derived session key so callers can use it as the SMB signing MAC key,

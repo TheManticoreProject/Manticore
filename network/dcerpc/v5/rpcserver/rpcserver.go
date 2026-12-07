@@ -1,14 +1,20 @@
 package rpcserver
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"unicode"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	"github.com/TheManticoreProject/Manticore/logger"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/syntax"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
+	"github.com/TheManticoreProject/Manticore/network/kerberos/v5/gssapi"
 )
 
 // Service is one RPC interface a Dispatcher can answer for.
@@ -31,16 +37,23 @@ type Service interface {
 	Call(opnum uint16, stub []byte) ([]byte, error)
 }
 
+// ServiceWithContext can use information supplied by the transport when it
+// opened the association. An RPC request supplies only the operation and stub.
+type ServiceWithContext interface {
+	Service
+	CallContext(ctx context.Context, opnum uint16, stub []byte) ([]byte, error)
+}
+
 // ErrUnknownOpnum reports a method the Service does not implement.
 var ErrUnknownOpnum = errors.New("unknown opnum")
 
 // ErrBadStub reports a request stub the Service could not decode.
 var ErrBadStub = errors.New("request stub could not be decoded")
 
-// DefaultMaxFragment is the reply fragment size used before a bind has named
-// one, and when a bind names one too small to carry a PDU.
+// DefaultMaxFragment is the local limit for both fragment directions. It also
+// applies before a bind and when a proposal is too small to carry a PDU.
 //
-// 4280 is what Windows offers and what every client is prepared for.
+// 4280 is the Windows named-pipe RPC limit.
 const DefaultMaxFragment = 4280
 
 // minFragmentStub is the smallest stub a fragment may carry. A fragment size that
@@ -59,30 +72,37 @@ const responseBodyOverhead = 8
 // served here take requests of a few hundred bytes.
 const MaxRequestStub = 1 << 20
 
-// defaultAssocGroup is the association group handed out when a client asks for
-// one.
-const defaultAssocGroup = 0x00001234
-
 // Dispatcher is the set of interfaces an endpoint answers for.
 //
-// It holds no per-call and no per-client state, so one Dispatcher serves every
-// client of its endpoint and is safe for concurrent use. What a bind establishes
-// belongs to an Association, which Open returns one of.
+// One Dispatcher serves every client of its endpoint and is safe for concurrent
+// use. It tracks group membership. Per-connection and per-call state belongs to
+// the Association returned by Open.
 type Dispatcher struct {
 	// services are the interfaces this endpoint answers for. Written once by New
 	// and only read afterwards.
 	services []Service
 
-	// ntlm, set by EnableNTLM, configures authenticated binds. Nil refuses them.
-	ntlm *NTLMAuth
+	// Each enabled provider has endpoint-specific credential configuration.
+	ntlm     *NTLMAuth
+	kerberos *gssapi.AcceptOptions
 
 	// onAcceptContext, set by OnAcceptContext, is invoked with each authenticated
-	// bind's SPNEGO acceptor before its NEGOTIATE is answered, so a relay can drive
+	// raw NTLM bind's acceptor before its NEGOTIATE is answered, so a relay can drive
 	// the exchange — setting ChallengeProvider to source the CHALLENGE from an
 	// upstream target, and CredentialLookup to forward the captured AUTHENTICATE.
 	// Nil leaves the acceptor driven solely by EnableNTLM. It mirrors the SMB
 	// server's Config.OnAcceptContext.
 	onAcceptContext func(accept *spnego.AcceptContext)
+
+	groupMu sync.Mutex
+	groups  map[uint32]*associationGroup
+}
+
+var nextGroupID atomic.Uint32
+
+type associationGroup struct {
+	peer    string
+	members int
 }
 
 // New builds a Dispatcher for a set of interfaces.
@@ -111,10 +131,42 @@ func (d *Dispatcher) Services() []Service {
 // Returns:
 //   - A new association, with no presentation context bound yet
 func (d *Dispatcher) Open() *Association {
+	return d.OpenWithEndpoint("")
+}
+
+// OpenWithEndpoint starts an association whose bind acknowledgment advertises
+// the primary endpoint as its secondary address (MS-RPCE section 3.3.1.5.5).
+// Examples are a named pipe such as \PIPE\srvsvc and a TCP port such as "135".
+// Empty or unrepresentable endpoints are omitted from the acknowledgment.
+// Use OpenWithPeer when the transport can identify peers across connections.
+func (d *Dispatcher) OpenWithEndpoint(endpoint string) *Association {
+	return d.OpenWithPeer(endpoint, "")
+}
+
+// OpenWithPeer starts a connection for an endpoint and a transport-verified peer.
+// The same nonempty peer identity must be supplied for connections that may join
+// each other's groups. An empty peer cannot join a group on another connection.
+// Call Close when the transport connection ends.
+func (d *Dispatcher) OpenWithPeer(endpoint, peer string) *Association {
+	return d.OpenWithContext(context.Background(), endpoint, peer)
+}
+
+// OpenWithContext starts an association with transport-provided call context.
+// Peer controls association group membership as in OpenWithPeer.
+func (d *Dispatcher) OpenWithContext(ctx context.Context, endpoint, peer string) *Association {
+	if len(endpoint) >= math.MaxUint16 || strings.IndexFunc(endpoint, func(r rune) bool {
+		return r == 0 || r > unicode.MaxASCII
+	}) >= 0 {
+		endpoint = ""
+	}
 	return &Association{
-		dispatcher:  d,
-		contexts:    map[uint16]Service{},
-		maxFragment: DefaultMaxFragment,
+		dispatcher:      d,
+		callContext:     ctx,
+		endpoint:        endpoint,
+		peer:            peer,
+		contexts:        map[uint16]Service{},
+		maxXmitFragment: DefaultMaxFragment,
+		maxRecvFragment: DefaultMaxFragment,
 	}
 }
 
@@ -130,9 +182,13 @@ func (d *Dispatcher) Open() *Association {
 // context table or the security context: they are answered one after another.
 type Association struct {
 	// dispatcher is the endpoint this association is with.
-	dispatcher *Dispatcher
+	dispatcher  *Dispatcher
+	callContext context.Context
 
-	// mutex guards contexts and maxFragment.
+	// endpoint is the port specification supplied by the transport at open.
+	endpoint string
+
+	// mutex guards association state.
 	mutex sync.Mutex
 
 	// handling serializes Handle. An authenticated association's security
@@ -142,14 +198,21 @@ type Association struct {
 	// answered one after another.
 	handling sync.Mutex
 
+	peer string
+
+	// handling also guards membership and close for this connection.
+	groupID uint32
+	closed  bool
+
 	// contexts maps a presentation context identifier to the interface the
 	// client bound it to. It is what makes a request's p_cont_id meaningful:
 	// [C706] 12.6.4.9 has a request name its interface by the context it was
 	// negotiated under, not by the interface's own identifier.
 	contexts map[uint16]Service
 
-	// maxFragment is the largest reply fragment this client said it can receive.
-	maxFragment uint16
+	// Fragment limits are named from the server's perspective.
+	maxXmitFragment uint16
+	maxRecvFragment uint16
 
 	// partial is the request being reassembled from its fragments, or nil. The
 	// association does not multiplex calls, so at most one is in progress.
@@ -185,6 +248,10 @@ func (a *Association) Handle(request []byte) ([]byte, error) {
 	a.handling.Lock()
 	defer a.handling.Unlock()
 
+	if a.closed {
+		return nil, errors.New("RPC association is closed")
+	}
+
 	header, err := pdu.PeekHeader(request)
 	if err != nil {
 		return nil, fmt.Errorf("not a DCE/RPC PDU: %w", err)
@@ -218,8 +285,18 @@ func (a *Association) Handle(request []byte) ([]byte, error) {
 		// A packet type this endpoint does not answer for. A fault is a reply the
 		// client can act on; silence would leave it waiting.
 		logger.Debugf("rpcserver: refusing packet type %s", header.PacketType)
-		return a.fault(header.CallID, 0, pdu.NCASProtoError)
+		return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
 	}
+}
+
+// Close ends the connection and releases its association group membership.
+func (a *Association) Close() error {
+	a.handling.Lock()
+	defer a.handling.Unlock()
+
+	a.closed = true
+	a.leaveGroup()
+	return nil
 }
 
 // handleBind answers a bind or an alter_context.
@@ -242,52 +319,60 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	}
 
 	bind := &pdu.Bind{}
-	if _, err := bind.Unmarshal(body); err != nil {
+	contextEnd, err := bind.Unmarshal(body)
+	if err != nil {
 		logger.Debugf("rpcserver: a bind PDU would not decode: %v", err)
 		// [C706] defines no alter_context_nak PDU, so a malformed
 		// alter_context is a protocol error on a live association.
 		if altering {
-			return a.fault(header.CallID, 0, pdu.NCASProtoError)
+			return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
 		}
 		return a.bindNak(header.CallID, bindNakProtocolVersionNotSupported)
 	}
+	if len(bind.ContextList) == 0 {
+		if altering {
+			return a.fault(header.CallID, 0, pdu.NCASProtoError, false)
+		}
+		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
+	}
 
-	// An authenticated bind starts an NTLM exchange when the endpoint accepts
-	// one; otherwise it is refused rather than half-answered, since a bind that
-	// succeeded without a security context would leave every later request
-	// unverifiable. An alter_context does not renegotiate security.
+	// A bind starts a security exchange. An authenticated alter_context can
+	// only continue the matching, pending GSS exchange.
+	a.mutex.Lock()
+	previous := a.auth
+	a.mutex.Unlock()
 	var auth *authState
 	var challengeToken []byte
 	if header.AuthLength > 0 {
 		trailer, token, err := pdu.ExtractAuthVerifier(request)
-		if err == nil && trailer != nil && !altering {
-			auth, challengeToken, err = a.dispatcher.startAuth(trailer, token)
-		} else if err == nil {
-			err = fmt.Errorf("no security context can be negotiated here")
+		if err == nil {
+			switch {
+			case trailer == nil:
+				err = fmt.Errorf("no security context can be negotiated here")
+			case !altering && previous != nil && trailer.AuthLevel < previous.authLevel:
+				err = fmt.Errorf("cannot reduce the authentication level on an existing association")
+			case (trailer.AuthType == pdu.AuthTypeGSSNegotiate || trailer.AuthType == pdu.AuthTypeGSSKerberos) &&
+				(int(header.FragLength) > len(request) ||
+					contextEnd != int(header.FragLength)-len(token)-pdu.SecTrailerSize-int(trailer.AuthPadLength)):
+				err = fmt.Errorf("GSS verifier does not follow the presentation contexts")
+			case altering:
+				auth, challengeToken, err = a.continueAuth(trailer, token)
+			default:
+				auth, challengeToken, err = a.dispatcher.startAuth(trailer, token, header.PacketFlags)
+			}
 		}
 		if err != nil {
 			logger.Debugf("rpcserver: refusing an authenticated bind (%d bytes of verifier): %v", header.AuthLength, err)
 			if altering {
-				return a.fault(header.CallID, 0, pdu.NCASFaultAccessDenied)
+				return a.fault(header.CallID, 0, pdu.NCASFaultAccessDenied, false)
 			}
 			return a.bindNak(header.CallID, bindNakAuthenticationTypeNotRecognized)
 		}
 	}
-	// An association that negotiated security cannot be rebound without it:
-	// that would downgrade every later request to unverified.
-	a.mutex.Lock()
-	protected := a.auth != nil
-	a.mutex.Unlock()
-	if protected && auth == nil && !altering {
+	// A rebind must preserve authentication.
+	if previous != nil && !altering && auth == nil {
 		logger.Debugf("rpcserver: refusing an unauthenticated bind on an authenticated association")
 		return a.bindNak(header.CallID, bindNakAuthenticationTypeNotRecognized)
-	}
-
-	if len(bind.ContextList) == 0 {
-		if altering {
-			return a.fault(header.CallID, 0, pdu.NCASProtoError)
-		}
-		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
 	}
 
 	// Each context the client offered gets a result, in order: [C706] 12.6.4.4
@@ -334,6 +419,17 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 			})
 			continue
 		}
+		existing := bound[context.ContextID]
+		if existing == nil && altering {
+			existing = a.serviceForContext(context.ContextID)
+		}
+		if existing != nil && !existing.AbstractSyntax().Equal(context.AbstractSyntax) {
+			results = append(results, pdu.PresentationResult{
+				Result: contextResultProviderRejection,
+				Reason: contextReasonAbstractSyntaxNotSupported,
+			})
+			continue
+		}
 
 		results = append(results, pdu.PresentationResult{
 			Result:         contextResultAcceptance,
@@ -346,35 +442,24 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 	// is still answered with an alter_context_resp carrying the per-context
 	// rejections, and the association and the contexts it already bound carry on
 	// unchanged.
-	var negotiated uint16
-	switch {
-	case len(bound) > 0:
-		negotiated = a.negotiate(bound, bind.MaxRecvFrag, altering, auth != nil || protected)
-	case altering:
-		logger.Debugf("rpcserver: no presentation context in the alter_context could be accepted")
-		negotiated = a.fragment()
-	default:
-		logger.Debugf("rpcserver: no presentation context in the bind could be accepted")
-		// The bind itself is well-formed, so report each context's provider
-		// rejection in a bind_ack. bind_nak is reserved for failures of the bind
-		// protocol as a whole (version, authentication, or malformed input).
-		negotiated = a.negotiate(bound, bind.MaxRecvFrag, false, auth != nil || protected)
+	if len(bound) == 0 {
+		logger.Debugf("rpcserver: no presentation context in %s could be accepted", header.PacketType)
 	}
+	newMember := !altering && a.groupID == 0
+	if !altering && !a.bindGroup(bind.AssocGroupID) {
+		return a.bindNak(header.CallID, bindNakReasonNotSpecified)
+	}
+	xmit, recv := a.negotiate(bound, bind, altering, auth)
 
 	ack := &pdu.BindAck{
-		Header:      pdu.NewHeader(pdu.PacketTypeBindAck, pdu.PFCFirstFrag|pdu.PFCLastFrag, header.CallID),
-		MaxXmitFrag: negotiated,
-		MaxRecvFrag: negotiated,
-		// The association group is the client's when it named one, and 0x1234
-		// otherwise; the value is opaque and only has to be non-zero and stable.
-		AssocGroupID: assocGroup(bind.AssocGroupID),
-		// The secondary address is the endpoint the association continues on.
-		// Over a named pipe there is no second port to name, and an empty string
-		// is what a pipe endpoint reports.
-		SecondaryAddress: "",
-		Results:          results,
+		Header:       pdu.NewHeader(pdu.PacketTypeBindAck, pdu.PFCFirstFrag|pdu.PFCLastFrag, header.CallID),
+		MaxXmitFrag:  xmit,
+		MaxRecvFrag:  recv,
+		AssocGroupID: a.groupID,
+		Results:      results,
 	}
 	if !altering {
+		ack.SecondaryAddress = a.endpoint
 		// A bind starts the association afresh, its security included.
 		a.mutex.Lock()
 		a.auth = auth
@@ -382,12 +467,26 @@ func (a *Association) handleBind(request []byte, header *pdu.Header) ([]byte, er
 		a.mutex.Unlock()
 	}
 	if auth != nil {
+		// Native NTLM already authenticates the full PDU at these levels.
+		// Acknowledge the eligible peer's offer as specified in MS-RPCE 3.3.1.5.2.2.
+		if !altering && auth.authLevel >= pdu.AuthLevelPktIntegrity && header.PacketFlags.Has(pdu.PFCSupportHeaderSign) {
+			ack.Header.PacketFlags |= pdu.PFCSupportHeaderSign
+		}
 		ack.SecTrailer = pdu.SecTrailer{AuthType: auth.authType, AuthLevel: auth.authLevel, AuthContextID: auth.contextID}
 		ack.AuthValue = challengeToken
 	}
 
 	encoded, err := ack.Marshal()
+	if err == nil && len(encoded) > int(ack.MaxXmitFrag) && ack.SecondaryAddress != "" {
+		// Keep the bind reply within the negotiated transmit size when the
+		// optional address is what would make it too large.
+		ack.SecondaryAddress = ""
+		encoded, err = ack.Marshal()
+	}
 	if err != nil {
+		if newMember {
+			a.leaveGroup()
+		}
 		return nil, fmt.Errorf("failed to marshal the bind_ack: %w", err)
 	}
 
@@ -406,7 +505,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	incoming := &pdu.Request{}
 	if _, err := incoming.Unmarshal(request); err != nil {
 		logger.Debugf("rpcserver: a request PDU would not decode: %v", err)
-		return a.fault(header.CallID, 0, pdu.NCASProtoError)
+		return a.rejectRequest(header.CallID, 0, pdu.NCASProtoError)
 	}
 
 	// On an authenticated association every fragment must arrive after a
@@ -419,13 +518,13 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	if auth != nil {
 		if !auth.established {
 			logger.Debugf("rpcserver: a request on an association whose authentication did not complete")
-			return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
+			return a.rejectRequest(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
 		}
 		if auth.protectsMessages() {
 			stub, err := auth.unprotectRequest(request, header, incoming.ObjectUUID != nil)
 			if err != nil {
 				logger.Debugf("rpcserver: a protected request was refused: %v", err)
-				return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
+				return a.rejectRequest(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
 			}
 			incoming.Stub = stub
 		} else if header.AuthLength > 0 {
@@ -434,7 +533,7 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 			stub, err := auth.stripConnectVerifier(request, incoming.Stub)
 			if err != nil {
 				logger.Debugf("rpcserver: a connect-level verifier was refused: %v", err)
-				return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
+				return a.rejectRequest(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied)
 			}
 			incoming.Stub = stub
 		}
@@ -449,14 +548,16 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	// A request in fragments is reassembled before any of it reaches a Service:
 	// a partial stub would be decoded as a whole one. Every fragment but the
 	// last is answered with nothing: the reply follows the whole request.
+	finalFragmentStart := 0
 	if !header.PacketFlags.Has(pdu.PFCFirstFrag) || !header.PacketFlags.Has(pdu.PFCLastFrag) {
 		stub, complete, status := a.reassemble(header, incoming)
 		if status != pdu.NCASStatusOK {
-			return a.fault(header.CallID, incoming.ContextID, status)
+			return a.fault(header.CallID, incoming.ContextID, status, true)
 		}
 		if !complete {
 			return nil, nil
 		}
+		finalFragmentStart = len(stub) - len(incoming.Stub)
 		incoming.Stub = stub
 	}
 
@@ -467,10 +568,24 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 	if service == nil {
 		logger.Debugf("rpcserver: request on presentation context %d, which this association has not bound",
 			incoming.ContextID)
-		return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultContextMismatch)
+		return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultContextMismatch, true)
+	}
+	if auth != nil && auth.kerberos != nil && auth.protectsMessages() {
+		stub, err := auth.verifyPresentation(incoming, service, finalFragmentStart)
+		if err != nil {
+			logger.Debugf("rpcserver: a signed verification trailer was refused: %v", err)
+			return a.fault(header.CallID, incoming.ContextID, pdu.NCASFaultAccessDenied, true)
+		}
+		incoming.Stub = stub
 	}
 
-	stub, err := service.Call(incoming.Opnum, incoming.Stub)
+	var stub []byte
+	var err error
+	if contextual, ok := service.(ServiceWithContext); ok {
+		stub, err = contextual.CallContext(a.callContext, incoming.Opnum, incoming.Stub)
+	} else {
+		stub, err = service.Call(incoming.Opnum, incoming.Stub)
+	}
 	if err != nil {
 		status := pdu.NCASProtoError
 		switch {
@@ -481,10 +596,22 @@ func (a *Association) handleRequest(request []byte, header *pdu.Header) ([]byte,
 		}
 		logger.Debugf("rpcserver: opnum %d failed (%v), answering %s",
 			incoming.Opnum, err, pdu.FaultStatus(status))
-		return a.fault(header.CallID, incoming.ContextID, status)
+		// An unknown opnum guarantees no routine was dispatched. Other
+		// service errors can arise after a routine received control.
+		return a.fault(header.CallID, incoming.ContextID, status, status == pdu.NCASOpRngError)
 	}
 
 	return a.response(header.CallID, incoming.ContextID, stub)
+}
+
+// rejectRequest ends a call before reassembly and reports that it did not run.
+func (a *Association) rejectRequest(callID uint32, contextID uint16, status uint32) ([]byte, error) {
+	a.mutex.Lock()
+	if a.partial != nil && a.partial.callID == callID {
+		a.partial = nil
+	}
+	a.mutex.Unlock()
+	return a.fault(callID, contextID, status, true)
 }
 
 // dropPartial abandons the request being reassembled, if any.
@@ -566,7 +693,7 @@ func (a *Association) response(callID uint32, contextID uint16, stub []byte) ([]
 
 	budget := int(a.fragment()) - pdu.HeaderSize - responseBodyOverhead
 	if protect {
-		budget -= authOverhead
+		budget -= auth.authOverhead()
 	}
 	if budget < minFragmentStub {
 		budget = DefaultMaxFragment - pdu.HeaderSize - responseBodyOverhead
@@ -618,10 +745,15 @@ func (a *Association) response(callID uint32, contextID uint16, stub []byte) ([]
 	return out, nil
 }
 
-// fault frames a fault PDU.
-func (a *Association) fault(callID uint32, contextID uint16, status uint32) ([]byte, error) {
+// fault frames a fault PDU. Set didNotExecute only when the runtime can
+// guarantee the call never reached a server routine (C706, The fault PDU).
+func (a *Association) fault(callID uint32, contextID uint16, status uint32, didNotExecute bool) ([]byte, error) {
+	flags := pdu.PFCFirstFrag | pdu.PFCLastFrag
+	if didNotExecute {
+		flags |= pdu.PFCDidNotExecute
+	}
 	f := &pdu.Fault{
-		Header:    pdu.NewHeader(pdu.PacketTypeFault, pdu.PFCFirstFrag|pdu.PFCLastFrag, callID),
+		Header:    pdu.NewHeader(pdu.PacketTypeFault, flags, callID),
 		ContextID: contextID,
 		Status:    status,
 	}
@@ -648,35 +780,28 @@ func (a *Association) bindNak(callID uint32, reason uint16) ([]byte, error) {
 	return encoded, nil
 }
 
-// negotiate records what a bind established and returns the fragment size the
-// association will send at.
-//
-// Parameters:
-//   - bound: the contexts the bind accepted, by context identifier
-//   - requested: the client's max_recv_frag
-//   - altering: true for an alter_context, which adds to what is bound rather
-//     than replacing it
-//
-// Returns:
-//   - The fragment size replies will be framed at
-func (a *Association) negotiate(bound map[uint16]Service, requested uint16, altering, authenticated bool) uint16 {
+// negotiate records accepted contexts and returns the server's transmit and
+// receive fragment limits. An alter_context adds contexts without changing
+// the limits, as specified by C706 §12.6.4.1.
+func (a *Association) negotiate(bound map[uint16]Service, bind *pdu.Bind, altering bool, auth *authState) (xmit, recv uint16) {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 
 	if !altering {
 		a.contexts = map[uint16]Service{}
+		// Each direction is limited by the sending and receiving peers' offers.
+		a.maxXmitFragment = negotiatedFragment(bind.MaxRecvFrag)
+		a.maxRecvFragment = negotiatedFragment(bind.MaxXmitFrag)
+		// Preserve the fallback for a reply size too small for the security
+		// trailer, signature and padding.
+		if auth != nil && int(a.maxXmitFragment) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub+auth.authOverhead() {
+			a.maxXmitFragment = DefaultMaxFragment
+		}
 	}
 	for id, service := range bound {
 		a.contexts[id] = service
 	}
-	a.maxFragment = negotiatedFragment(requested)
-	// A protected fragment also carries padding, a sec_trailer and a signature;
-	// a size too small for them falls back like any other unusable size, so the
-	// bind_ack announces the size replies are really framed at.
-	if authenticated && int(a.maxFragment) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub+authOverhead {
-		a.maxFragment = DefaultMaxFragment
-	}
-	return a.maxFragment
+	return a.maxXmitFragment, a.maxRecvFragment
 }
 
 // serviceForContext returns the interface a presentation context names, or nil
@@ -691,7 +816,7 @@ func (a *Association) serviceForContext(contextID uint16) Service {
 func (a *Association) fragment() uint16 {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
-	return a.maxFragment
+	return a.maxXmitFragment
 }
 
 // Bound reports how many presentation contexts this association has negotiated.
@@ -768,19 +893,62 @@ func negotiatedFragment(requested uint16) uint16 {
 	if int(requested) < pdu.HeaderSize+responseBodyOverhead+minFragmentStub {
 		return DefaultMaxFragment
 	}
-	return requested
+	return min(requested, DefaultMaxFragment)
 }
 
-// assocGroup echoes the client's association group, or invents one when it asked
-// the server to.
-//
-// A client sends zero to mean "give me a group"; the value is opaque and only has
-// to be non-zero, since this endpoint keeps no per-group state to look up.
-func assocGroup(requested uint32) uint32 {
-	if requested == 0 {
-		return defaultAssocGroup
+// bindGroup assigns this connection to a new group or joins one held by the same
+// transport peer. A connection stays in one group until it closes.
+func (a *Association) bindGroup(requested uint32) bool {
+	if a.groupID != 0 {
+		return requested == 0 || requested == a.groupID
 	}
-	return requested
+	d := a.dispatcher
+	d.groupMu.Lock()
+	defer d.groupMu.Unlock()
+
+	if requested != 0 {
+		group := d.groups[requested]
+		if group == nil || a.peer == "" || group.peer != a.peer {
+			return false
+		}
+		group.members++
+		a.groupID = requested
+		return true
+	}
+	for {
+		id := nextGroupID.Add(1)
+		if id != 0 && d.groups[id] == nil {
+			a.groupID = id
+			// A connection with no authenticated peer cannot share its group.
+			if a.peer != "" {
+				if d.groups == nil {
+					d.groups = make(map[uint32]*associationGroup)
+				}
+				d.groups[id] = &associationGroup{peer: a.peer, members: 1}
+			}
+			return true
+		}
+	}
+}
+
+func (a *Association) leaveGroup() {
+	if a.groupID == 0 {
+		return
+	}
+	id := a.groupID
+	a.groupID = 0
+	if a.peer == "" {
+		return
+	}
+	d := a.dispatcher
+	d.groupMu.Lock()
+	defer d.groupMu.Unlock()
+
+	group := d.groups[id]
+	group.members--
+	if group.members == 0 {
+		delete(d.groups, id)
+	}
 }
 
 // The bind_nak reject reasons ([C706] 12.6.4.5).

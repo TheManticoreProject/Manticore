@@ -104,6 +104,30 @@ func NewAcceptorContext(exportedSessionKey []byte, negFlg flags.NegotiateFlags) 
 	return c, nil
 }
 
+// NewContextAfterMechListMIC initializes the NTLM initiator's application
+// security context after both SPNEGO mechListMICs have been exchanged. The MICs
+// consume sequence number zero in each direction. The sealing streams restart
+// from their initial keys for application data.
+func NewContextAfterMechListMIC(exportedSessionKey []byte, negFlg flags.NegotiateFlags) (*Context, error) {
+	c, err := NewContext(exportedSessionKey, negFlg)
+	if err != nil {
+		return nil, err
+	}
+	c.outSeq, c.inSeq = 1, 1
+	return c, nil
+}
+
+// NewAcceptorContextAfterMechListMIC initializes the corresponding acceptor
+// direction after verified SPNEGO MICs consume sequence zero in each direction.
+func NewAcceptorContextAfterMechListMIC(exportedSessionKey []byte, negFlg flags.NegotiateFlags) (*Context, error) {
+	c, err := NewAcceptorContext(exportedSessionKey, negFlg)
+	if err != nil {
+		return nil, err
+	}
+	c.outSeq, c.inSeq = 1, 1
+	return c, nil
+}
+
 // Sign returns the NTLMSSP_MESSAGE_SIGNATURE over message for an outbound
 // PKT_INTEGRITY PDU. The message is left in cleartext; only the signature is produced.
 // It advances the outbound sequence number.

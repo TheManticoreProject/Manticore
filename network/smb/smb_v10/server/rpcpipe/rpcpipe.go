@@ -1,6 +1,7 @@
 package rpcpipe
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/pdu"
 	"github.com/TheManticoreProject/Manticore/network/dcerpc/v5/rpcserver"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/server"
+	"github.com/TheManticoreProject/Manticore/windows/fileflags"
+	mssrvs "github.com/TheManticoreProject/Manticore/windows/protocols/ms-srvs"
 )
 
 // ShareEntry is one share as an enumeration reports it.
@@ -31,19 +34,30 @@ type ShareEntry struct {
 
 // Options configures a Handler.
 type Options struct {
-	// ServerName is the host name wkssvc reports. A client displays it.
+	// ServerName is the host name the built-in RPC services report.
 	ServerName string
+	// ServerComment is the public remark reported at levels 101 and 102.
+	ServerComment string
 
 	// DomainName is the workgroup or domain wkssvc reports.
 	DomainName string
 
-	// VersionMajor and VersionMinor are the operating system version wkssvc
-	// reports. Both zero reports the default 6.3 (Windows Server 2012 R2), which
+	// VersionMajor and VersionMinor are the version reported by the built-in RPC
+	// services. Both zero selects the default 6.3 (Windows Server 2012 R2), which
 	// matches the SMB1 server's default NativeOS identity, because a client
 	// displays the number and one of zero reads as missing rather than as a
 	// version.
 	VersionMajor uint32
 	VersionMinor uint32
+
+	// AuthorizeSrvsvc grants a privileged request to a verified SMB account.
+	// It may be called concurrently. Nil denies privileged requests.
+	AuthorizeSrvsvc func(domain, username string, opnum uint16, level uint32) bool
+
+	// ServerInfo102 configures the additional fields for NetrServerGetInfo
+	// level 102. The handler copies it, supplies the shared basic fields from
+	// its server configuration, and reports zero licenses. Nil denies this level.
+	ServerInfo102 *mssrvs.SERVER_INFO_102
 
 	// Shares supplies the shares an enumeration reports, called afresh on each
 	// call so a share added later appears without the handler being told.
@@ -51,6 +65,13 @@ type Options struct {
 	// Nil reports an empty list, which is what an endpoint with no share source
 	// should say rather than failing.
 	Shares func() []ShareEntry
+
+	// ShareDetails supplies the explicitly configured path, use counts and
+	// security descriptor for authorized NetrShareEnum levels 2 and 502. The
+	// basic share list supplies names, types and remarks. The other fields in
+	// the returned template are ignored. Nil leaves these levels unavailable.
+	// The callback may be called concurrently. Its descriptor bytes are copied.
+	ShareDetails func(name string) mssrvs.SHARE_INFO_502_I
 
 	// Services are further RPC interfaces to serve, keyed by pipe name.
 	//
@@ -82,8 +103,8 @@ const (
 // point of the package: a mismatch is a compile error here rather than a share
 // that refuses every pipe at run time.
 var (
-	_ server.PipeHandler = (*Handler)(nil)
-	_ server.PipeSession = (*Session)(nil)
+	_ server.AuthenticatedPipeHandler = (*Handler)(nil)
+	_ server.PipeSession              = (*Session)(nil)
 )
 
 // Handler answers RPC calls on the pipes of an IPC$ share.
@@ -107,6 +128,11 @@ type Handler struct {
 	endpoints map[string]*rpcserver.Dispatcher
 }
 
+// SupportsRemoteRPCAPIs reports whether this handler has DCE/RPC endpoints.
+func (h *Handler) SupportsRemoteRPCAPIs() bool {
+	return h != nil && len(h.endpoints) > 0
+}
+
 // New builds a Handler serving srvsvc and wkssvc.
 //
 // Parameters:
@@ -115,6 +141,10 @@ type Handler struct {
 // Returns:
 //   - The handler
 func New(options Options) *Handler {
+	return newHandler(options, options.ServerName)
+}
+
+func newHandler(options Options, srvsvcName string) *Handler {
 	shares := options.Shares
 	if shares == nil {
 		shares = func() []ShareEntry { return nil }
@@ -124,9 +154,23 @@ func New(options Options) *Handler {
 	if versionMajor == 0 && versionMinor == 0 {
 		versionMajor, versionMinor = defaultVersionMajor, defaultVersionMinor
 	}
+	var serverInfo102 *mssrvs.SERVER_INFO_102
+	if options.ServerInfo102 != nil {
+		configured := *options.ServerInfo102
+		serverInfo102 = &configured
+	}
 
 	served := map[string][]rpcserver.Service{
-		"srvsvc": {&srvsvcService{shares: shares}},
+		"srvsvc": {&srvsvcService{
+			shares:        shares,
+			shareDetails:  options.ShareDetails,
+			serverName:    srvsvcName,
+			serverComment: options.ServerComment,
+			versionMajor:  versionMajor,
+			versionMinor:  versionMinor,
+			authorize:     options.AuthorizeSrvsvc,
+			serverInfo102: serverInfo102,
+		}},
 		"wkssvc": {&wkssvcService{
 			serverName:   options.ServerName,
 			domainName:   options.DomainName,
@@ -158,7 +202,8 @@ func New(options Options) *Handler {
 //
 // It fills Options.Shares from the server, leaving anything the caller already
 // set in place, so a share registered with AddShare appears in an enumeration
-// without being described twice.
+// without being described twice. NetrServerGetInfo uses the server's configured
+// name when Options.ServerName is empty.
 //
 // Parameters:
 //   - srv: the server whose shares an enumeration should report
@@ -167,10 +212,16 @@ func New(options Options) *Handler {
 // Returns:
 //   - The handler
 func ForServer(srv *server.Server, options Options) *Handler {
-	if srv != nil && options.Shares == nil {
-		options.Shares = func() []ShareEntry { return sharesOf(srv) }
+	serverName := options.ServerName
+	if srv != nil {
+		if options.Shares == nil {
+			options.Shares = func() []ShareEntry { return sharesOf(srv) }
+		}
+		if serverName == "" {
+			serverName = srv.Config().ServerName
+		}
 	}
-	return New(options)
+	return newHandler(options, serverName)
 }
 
 // sharesOf converts a server's registered shares into enumeration entries.
@@ -203,6 +254,24 @@ func sharesOf(srv *server.Server) []ShareEntry {
 //   - The session, or an error naming the pipe when this handler does not serve
 //     it
 func (h *Handler) OpenPipe(name string) (server.PipeSession, error) {
+	return h.OpenPipeForPeer(name, "")
+}
+
+// OpenPipeForPeer opens a pipe whose RPC association can join a group held by
+// another live pipe open that the SMB transport identifies as the same peer.
+func (h *Handler) OpenPipeForPeer(name, peer string) (server.PipeSession, error) {
+	return h.openPipe(context.Background(), name, peer)
+}
+
+type pipeIdentityKey struct{}
+
+// OpenPipeForIdentity opens a pipe for an account verified by SMB session setup.
+// The identity is scoped to the new RPC association.
+func (h *Handler) OpenPipeForIdentity(name, peer string, identity server.PipeIdentity) (server.PipeSession, error) {
+	return h.openPipe(context.WithValue(context.Background(), pipeIdentityKey{}, identity), name, peer)
+}
+
+func (h *Handler) openPipe(ctx context.Context, name, peer string) (server.PipeSession, error) {
 	endpoint := normalisePipeName(name)
 	dispatcher, served := h.endpoints[endpoint]
 	if !served {
@@ -213,7 +282,8 @@ func (h *Handler) OpenPipe(name string) (server.PipeSession, error) {
 	}
 
 	logger.Debugf("rpcpipe: opened %q", endpoint)
-	return &Session{name: endpoint, association: dispatcher.Open()}, nil
+	address := `\PIPE\` + strings.ReplaceAll(endpoint, "/", `\`)
+	return &Session{name: endpoint, association: dispatcher.OpenWithContext(ctx, address, peer)}, nil
 }
 
 // Session is one open of a pipe served by a Handler.
@@ -320,13 +390,18 @@ func (s *Session) Close() error {
 	// pending is left alone: only Transact touches it, and Transact refuses a
 	// closed session before reading it.
 	s.closed = true
-	return nil
+	return s.association.Close()
 }
 
 // Bound reports how many presentation contexts this open has negotiated, which is
 // zero until its client binds.
 func (s *Session) Bound() int {
 	return s.association.Bound()
+}
+
+// MaximalAccess reports the data access available on this RPC pipe.
+func (s *Session) MaximalAccess() uint32 {
+	return fileflags.FILE_READ_DATA | fileflags.FILE_WRITE_DATA | fileflags.SYNCHRONIZE
 }
 
 // isClosed reports whether Close has been called.

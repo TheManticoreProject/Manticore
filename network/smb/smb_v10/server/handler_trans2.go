@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/logger"
+	"github.com/TheManticoreProject/Manticore/network/smb/common/dfs"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message/commands/codes"
@@ -356,8 +357,7 @@ func (c *Connection) runTransaction2(w ResponseWriter, req *message.Message, rea
 type trans2Handler func(*Connection, *message.Message, *transactionReassembly) (parameters, data []byte, status nt_status.NT_STATUS)
 
 // trans2Handlers maps a subcommand to its handler. A subcommand with no entry is
-// answered with STATUS_NOT_IMPLEMENTED, which for the DFS and OS/2-era
-// subcommands is the permanent answer rather than a placeholder.
+// answered with STATUS_NOT_IMPLEMENTED.
 var trans2Handlers = map[subcommands.Transaction2Subcommand]trans2Handler{
 	subcommands.TRANS2_FIND_FIRST2:            handleFindFirst2,
 	subcommands.TRANS2_FIND_NEXT2:             handleFindNext2,
@@ -368,11 +368,30 @@ var trans2Handlers = map[subcommands.Transaction2Subcommand]trans2Handler{
 	subcommands.TRANS2_QUERY_FS_INFORMATION:   handleQueryFsInformation,
 	subcommands.TRANS2_OPEN2:                  handleOpen2,
 	subcommands.TRANS2_CREATE_DIRECTORY:       handleTrans2CreateDirectory,
+	subcommands.TRANS2_GET_DFS_REFERRAL:       handleDFSReferral,
 
 	// Reserved and never implemented, but with a status of its own rather than
 	// the table's default: [MS-CIFS] section 2.2.6.5 requires
 	// STATUS_SMB_NO_SUPPORT for this one specifically.
 	subcommands.TRANS2_SET_FS_INFORMATION: handleTrans2SetFsInformation,
+}
+
+// handleDFSReferral answers an empty-namespace referral on the calling
+// session's IPC$ tree ([MS-CIFS] sections 2.2.6.16.1 and 3.3.5.58.11).
+func handleDFSReferral(c *Connection, req *message.Message, referral *transactionReassembly) ([]byte, []byte, nt_status.NT_STATUS) {
+	ipc := c.Server.Share("IPC$")
+	if ipc == nil || ipc.Type != ShareTypeNamedPipe {
+		return nil, nil, nt_status.NT_STATUS_NO_SUCH_DEVICE
+	}
+	tree, status := c.anyTreeFor(req)
+	if status != nt_status.NT_STATUS_SUCCESS || tree.Share != ipc {
+		return nil, nil, nt_status.NT_STATUS_ACCESS_DENIED
+	}
+	if len(referral.data) != 0 {
+		return nil, nil, nt_status.NT_STATUS_INVALID_PARAMETER
+	}
+	config := c.Server.config
+	return nil, nil, dfs.EmptyNamespaceStatus(referral.parameters, false, config.DomainName, config.DNSDomainName)
 }
 
 // sendTransaction2Response sends a transaction result, splitting it across as many

@@ -194,6 +194,7 @@ func zeroLastNextEntryOffset(encoded []byte) {
 // whatever the server put there, so an OEM name comes out as half as many
 // characters of nonsense.
 func encodeFindEntry(level uint16, attr FileAttr, unicode bool) []byte {
+	attr = attr.ForDirectoryListing()
 	if entry, served := encodeLegacyFindEntry(level, attr, unicode); served {
 		return entry
 	}

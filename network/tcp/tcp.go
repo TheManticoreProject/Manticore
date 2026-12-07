@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,7 @@ const receiveChunkSize = 64 * 1024
 // Source: https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb/f906c680-330c-43ae-9a71-f854e24aeee6
 type TCPTransport struct {
 	conn    net.Conn
+	closed  atomic.Bool
 	timeout time.Duration
 
 	// maxPayload caps the payload accepted from a single frame. Zero means
@@ -91,9 +93,10 @@ func (t *TCPTransport) Connect(ipaddr net.IP, port int) error {
 
 	conn, err := net.DialTimeout("tcp", address, t.timeout)
 	if err != nil {
-		return fmt.Errorf("failed to connect via TCP: %v", err)
+		return fmt.Errorf("failed to connect via TCP: %w", err)
 	}
 	t.conn = conn
+	t.closed.Store(false)
 
 	return nil
 }
@@ -110,7 +113,7 @@ func (t *TCPTransport) SetTimeout(d time.Duration) {
 
 // Close terminates the Direct TCP connection
 func (t *TCPTransport) Close() error {
-	if t.conn != nil {
+	if t.conn != nil && !t.closed.Swap(true) {
 		return t.conn.Close()
 	}
 	return nil
@@ -198,5 +201,5 @@ func (t *TCPTransport) Receive() ([]byte, error) {
 
 // IsConnected returns whether the Direct TCP transport is currently connected
 func (t *TCPTransport) IsConnected() bool {
-	return t.conn != nil
+	return t.conn != nil && !t.closed.Load()
 }

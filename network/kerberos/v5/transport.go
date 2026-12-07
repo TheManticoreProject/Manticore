@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"time"
 )
@@ -49,8 +50,10 @@ func kdcSendEndpointsContext(ctx context.Context, resolver *net.Resolver, endpoi
 	ctx, cancel := kdcOperationContext(ctx, timeout)
 	defer cancel()
 	var lastErr error
-	for _, ep := range endpoints {
-		resp, err := kdcSendContext(ctx, resolver, ep.host, ep.port, msg, 0)
+	for i, ep := range endpoints {
+		attempt, cancel := kdcAttemptContext(ctx, len(endpoints)-i)
+		resp, err := kdcSendContext(attempt, resolver, ep.host, ep.port, msg, 0)
+		cancel()
 		if err == nil {
 			return resp, nil
 		}
@@ -79,8 +82,10 @@ func kdcSendContext(ctx context.Context, resolver *net.Resolver, kdc_host string
 		return nil, err
 	}
 	var lastErr error
-	for _, addr := range addrs {
-		resp, err := kdcSendAddrContext(ctx, addr, kdc_port, msg, 0)
+	for i, addr := range addrs {
+		attempt, cancel := kdcAttemptContext(ctx, len(addrs)-i)
+		resp, err := kdcSendAddrContext(attempt, addr, kdc_port, msg, 0)
+		cancel()
 		if err == nil {
 			return resp, nil
 		}
@@ -138,10 +143,13 @@ func resolveKDCAddrsContext(ctx context.Context, resolver *net.Resolver, host st
 	if ip := net.ParseIP(host); ip != nil {
 		return []string{host}, nil
 	}
+	queryHost := host
 	if resolver == nil {
 		resolver = net.DefaultResolver
+	} else if _, err := netip.ParseAddr(host); err != nil {
+		queryHost = absoluteDNSName(host)
 	}
-	ipAddrs, err := resolver.LookupIPAddr(ctx, host)
+	ipAddrs, err := resolver.LookupIPAddr(ctx, queryHost)
 	if err != nil {
 		return nil, fmt.Errorf("kerberos: resolve KDC host %q: %w", host, err)
 	}
@@ -188,6 +196,15 @@ func kdcOperationContext(ctx context.Context, timeout time.Duration) (context.Co
 		return ctx, func() {}
 	}
 	return context.WithTimeout(ctx, timeout)
+}
+
+// kdcAttemptContext reserves an equal share of the remaining budget for
+// each remaining candidate. Time saved by a prompt failure stays available.
+func kdcAttemptContext(ctx context.Context, candidates int) (context.Context, context.CancelFunc) {
+	if deadline, ok := ctx.Deadline(); ok && candidates > 1 {
+		return context.WithTimeout(ctx, time.Until(deadline)/time.Duration(candidates))
+	}
+	return ctx, func() {}
 }
 
 func setContextDeadline(ctx context.Context, conn net.Conn) {

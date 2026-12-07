@@ -145,6 +145,7 @@ const (
 	ErrBadVersion         = 39 // KRB_AP_ERR_BADVERSION
 	ErrMsgType            = 40 // KRB_AP_ERR_MSG_TYPE
 	ErrModified           = 41 // KRB_AP_ERR_MODIFIED
+	ErrBadKeyVersion      = 44 // KRB_AP_ERR_BADKEYVER
 	ErrGeneric            = 60 // KRB_ERR_GENERIC
 	ErrFieldTooLong       = 61 // KRB_ERR_FIELD_TOOLONG
 	ErrResponseTooBig     = 52 // KRB_ERR_RESPONSE_TOO_BIG

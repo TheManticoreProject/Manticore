@@ -34,8 +34,9 @@ import (
 //   - PKT_PRIVACY (sealing) uses the same SPNEGO/DCE-style handshake and, matching
 //     the MIC path, seals the stub with the enctype-appropriate GSS Wrap token: an
 //     RFC 4121 CFX Wrap (tok_id 05 04) for AES or the RFC 4757 Wrap (tok_id 02 01)
-//     for RC4. The stub is encrypted in place while the PDU header and sec_trailer
-//     stay sign-only, and the Wrap token travels in the auth_value.
+//     for RC4. The stub is encrypted in place and the Wrap token travels in the
+//     auth_value. The native context protects only the stub at both integrity
+//     and privacy, so Bind omits the header-signing offer.
 //
 // Call before Bind.
 func (c *Client) SetAuthKerberos(authLevel uint8, kc *kerberos.KerberosClient, spn string) error {
@@ -65,7 +66,7 @@ func (c *Client) SetAuthKerberos(authLevel uint8, kc *kerberos.KerberosClient, s
 	// tokens. No enctype is forced here — the client's TGS-REQ prefers AES, so an
 	// AES-capable target produces AES per-message protection, and a target that
 	// can only issue an RC4 session key transparently falls back to RC4 tokens.
-	_, ticketRaw, key, keyEType, err := kc.GetTGS(spn, true)
+	ticketRaw, key, keyEType, err := kc.ServiceTicketForSession(spn)
 	if err != nil {
 		return fmt.Errorf("dcerpc auth: kerberos GetTGS %q: %w", spn, err)
 	}
@@ -230,8 +231,8 @@ func (k *kerberosSecurityContext) AuthValueLen(seal bool, stubLen int) int {
 // ProtectRequest protects the request stub. For PKT_PRIVACY it seals the stub
 // with a GSS Wrap token and returns the encrypted stub plus the Wrap token; for
 // PKT/PKT_INTEGRITY it signs the stub with a GSS MIC token and returns the stub
-// unchanged. Per MS-RPCE the Kerberos per-message tokens cover only the stub
-// (pduData), not the PDU header or sec_trailer, so signedRegion is unused.
+// unchanged. This context uses stub-only protection as specified by MS-RPCE
+// 3.3.1.5.2.2 when header signing is unnegotiated, so signedRegion is unused.
 func (k *kerberosSecurityContext) ProtectRequest(signedRegion, stub []byte, seal bool) ([]byte, []byte, error) {
 	if seal {
 		sealed, token, err := k.ctx.Seal(stub)

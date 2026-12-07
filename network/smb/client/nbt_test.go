@@ -17,10 +17,10 @@ import (
 )
 
 func TestOptionsNewTransport(t *testing.T) {
-	if _, ok := (Options{}).newTransport().(*nbt.NBTTransport); ok {
+	if _, ok := (Options{}).newTransport("").(*nbt.NBTTransport); ok {
 		t.Error("the zero Options select NetBIOS, want Direct TCP")
 	}
-	if _, ok := (Options{Transport: TransportNetBIOS}).newTransport().(*nbt.NBTTransport); !ok {
+	if _, ok := (Options{Transport: TransportNetBIOS}).newTransport("").(*nbt.NBTTransport); !ok {
 		t.Error("TransportNetBIOS does not select the NetBIOS transport")
 	}
 }

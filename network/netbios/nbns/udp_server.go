@@ -179,9 +179,16 @@ func (s *UDPServer) handlePacket(data []byte, remoteAddr *net.UDPAddr) {
 		}
 		response = spoofed
 	} else {
-		s.handlers.dispatch(&packet, response, func(w *NBNSPacket) {
+		if !s.handlers.dispatch(&packet, response, func(w *NBNSPacket) {
 			s.writeResponse(w, remoteAddr)
-		})
+		}) {
+			return
+		}
+		// A broadcast miss must leave room for the name owner to answer
+		// (RFC 1002 section 5.1.3.5).
+		if packet.Header.Flags&FlagBroadcast != 0 && response.Header.Flags&RcodeMask == RcodeNameError {
+			return
+		}
 	}
 
 	// Send response

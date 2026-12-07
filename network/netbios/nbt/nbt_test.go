@@ -746,3 +746,18 @@ func sessionServiceNameBytes(suffix byte) []byte {
 	}
 	return encoded
 }
+
+func TestCloseClearsConnectedState(t *testing.T) {
+	local, peer := net.Pipe()
+	defer peer.Close()
+	transport := nbt.NewNBTTransportFromConn(local)
+	if err := transport.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if transport.IsConnected() {
+		t.Error("transport reports connected after Close")
+	}
+	if err := transport.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+}

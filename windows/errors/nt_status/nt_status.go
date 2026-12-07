@@ -22,6 +22,15 @@ import "fmt"
 // NT_STATUS is an NTSTATUS value.
 type NT_STATUS uint32
 
+// StatusError carries a peer's NT status code and the caller's error context.
+type StatusError struct {
+	Code    NT_STATUS
+	Message string
+}
+
+func (e *StatusError) Error() string       { return e.Message }
+func (e *StatusError) NTStatus() NT_STATUS { return e.Code }
+
 // Entry is what the specification records for one status.
 type Entry struct {
 	// Name is the status's canonical Go constant name, such as

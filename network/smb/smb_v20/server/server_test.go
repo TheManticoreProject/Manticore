@@ -54,17 +54,21 @@ var allDialects = []dialects.Dialect{
 // startServer serves a "files" share holding hello.txt on a loopback port.
 func startServer(t *testing.T, config server.Config) (*smb1.MemoryFileSystem, int) {
 	t.Helper()
-	withTestIdentity(&config)
-
-	srv, err := server.NewServer(config)
-	if err != nil {
-		t.Fatalf("NewServer: %v", err)
-	}
 	fs := smb1.NewMemoryFileSystem("FILES")
 	if err := fs.AddFile("hello.txt", []byte("hello world")); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.AddShare(&server.Share{Name: "files", FS: fs}); err != nil {
+	return fs, serveTestShare(t, config, &server.Share{Name: "files", FS: fs})
+}
+
+func serveTestShare(t *testing.T, config server.Config, share *server.Share) int {
+	t.Helper()
+	withTestIdentity(&config)
+	srv, err := server.NewServer(config)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.AddShare(share); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,7 +78,7 @@ func startServer(t *testing.T, config server.Config) (*smb1.MemoryFileSystem, in
 	}
 	go srv.Serve(listener)
 	t.Cleanup(func() { srv.Close() })
-	return fs, listener.Addr().(*net.TCPAddr).Port
+	return listener.Addr().(*net.TCPAddr).Port
 }
 
 // dial connects, authenticates as alice and connects the "files" share.
@@ -267,9 +271,9 @@ func TestServerAuthenticationPolicy(t *testing.T) {
 	})
 	t.Run("unknown user as guest", func(t *testing.T) {
 		_, port := startServer(t, server.Config{Authenticator: smb1.StaticAccounts(), AllowGuest: true})
-		c, err := dial(t, port, dialects.SMB2_DIALECT_2_1_0, "Passw0rd!")
-		if err != nil {
-			t.Fatalf("guest session refused: %v", err)
+		c := connectDiskPolicyTestSession(t, port, "LAB", "alice", "Passw0rd!")
+		if err := c.TreeConnect("IPC$"); err != nil {
+			t.Fatalf("guest IPC$ connection refused: %v", err)
 		}
 		if !c.Session.IsGuest {
 			t.Error("the session is not flagged as guest")

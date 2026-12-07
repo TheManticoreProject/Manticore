@@ -3,8 +3,11 @@ package main
 import (
 	"fmt"
 	"net"
+	"os"
+	"strings"
 
 	"github.com/TheManticoreProject/Manticore/logger"
+	kerberos "github.com/TheManticoreProject/Manticore/network/kerberos/v5"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/client"
 	"github.com/TheManticoreProject/Manticore/windows/credentials"
 	"github.com/TheManticoreProject/Manticore/windows/fileflags"
@@ -28,6 +31,10 @@ var (
 	authUsername string
 	authPassword string
 	authHashes   string
+	authAESKey   string
+	useAESKey    bool
+	authKDC      string
+	authSPN      string
 	authNoPass   bool
 )
 
@@ -55,6 +62,8 @@ func parseArgs() {
 	} else {
 		subparser_list_group_auth.NewStringArgument(&authDomain, "-d", "--domain", "", false, "(FQDN) domain to authenticate to.")
 		subparser_list_group_auth.NewStringArgument(&authUsername, "-u", "--user", "", false, "User to authenticate with.")
+		subparser_list_group_auth.NewStringArgument(&authKDC, "", "--kdc", "", false, "Kerberos KDC address. Uses realm DNS discovery if omitted.")
+		subparser_list_group_auth.NewStringArgument(&authSPN, "", "--spn", "", false, "Kerberos SMB service principal, for example cifs/server.example.com.")
 	}
 	// Secret
 	subparser_list_group_secret, err := ap.NewRequiredMutuallyExclusiveArgumentGroup("Secret")
@@ -64,22 +73,53 @@ func parseArgs() {
 		subparser_list_group_secret.NewBoolArgument(&authNoPass, "", "--no-pass", false, "Don't ask for password (useful for -k).")
 		subparser_list_group_secret.NewStringArgument(&authPassword, "-p", "--password", "", false, "Password to authenticate with.")
 		subparser_list_group_secret.NewStringArgument(&authHashes, "-H", "--hashes", "", false, "NT/LM hashes, format is LMhash:NThash.")
-		subparser_list_group_secret.NewStringArgument(&authHashes, "", "--aes-key", "", false, "AES key to use for Kerberos Authentication (128 or 256 bits).")
+		subparser_list_group_secret.NewStringArgument(&authAESKey, "", "--aes-key", "", false, "Hex-encoded 128-bit or 256-bit Kerberos AES key. Requires --spn.")
 	}
 
 	// Parse arguments
 	ap.Parse()
+	useAESKey = ap.ArgumentIsPresent("--aes-key")
+}
+
+func sessionSetupForCLI() (func(*client.Client) error, error) {
+	if useAESKey {
+		if authDomain == "" || authUsername == "" {
+			return nil, fmt.Errorf("Kerberos requires --domain and --user")
+		}
+		kc := kerberos.NewClient(authUsername, strings.ToUpper(authDomain), authKDC)
+		if err := kc.WithAESKey(authAESKey); err != nil {
+			return nil, err
+		}
+		if authSPN == "" {
+			return nil, fmt.Errorf("Kerberos requires --spn for an IP target")
+		}
+		return func(c *client.Client) error {
+			return c.SessionSetupKerberosWithClient(kc, authSPN)
+		}, nil
+	}
+
+	creds, err := credentials.NewCredentials(authDomain, authUsername, authPassword, authHashes)
+	if err != nil {
+		return nil, err
+	}
+	return func(c *client.Client) error {
+		return c.SessionSetup(creds)
+	}, nil
 }
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	parseArgs()
 
 	client.FileIODebug = debug
 
-	creds, err := credentials.NewCredentials(authDomain, authUsername, authPassword, authHashes)
+	setupSession, err := sessionSetupForCLI()
 	if err != nil {
 		logger.Warn(fmt.Sprintf("Error creating credentials: %s", err))
-		return
+		return 1
 	}
 
 	// Create a new SMB client
@@ -89,7 +129,7 @@ func main() {
 	err = c.Connect(net.ParseIP(target), 445)
 	if err != nil {
 		fmt.Printf("[error] Error connecting to SMB server: %s\n", err)
-		return
+		return 1
 	} else {
 		fmt.Printf("[info] Connected to SMB server\n")
 	}
@@ -118,16 +158,16 @@ func main() {
 		fmt.Printf("[info] Server name     : [%s]\n", c.Connection.Server.Name)
 	}
 
-	err = c.SessionSetup(creds)
+	err = setupSession(c)
 	if err != nil {
 		fmt.Printf("[error] Error setting up session: %s\n", err)
-		return
+		return 1
 	}
 
 	err = c.TreeConnect(shareName)
 	if err != nil {
 		fmt.Printf("[error] Error connecting to share %q: %s\n", shareName, err)
-		return
+		return 1
 	}
 	fmt.Printf("[info] Connected to share [%s] (TID 0x%04x)\n", shareName, c.Session.TreeID)
 
@@ -142,13 +182,13 @@ func main() {
 		)
 		if err != nil {
 			fmt.Printf("[error] Error opening file %q for write: %s\n", filePath, err)
-			return
+			return 1
 		}
 		n, err := c.WriteFile(wfid, 0, []byte(writeContent))
 		if err != nil {
 			fmt.Printf("[error] Error writing file %q: %s\n", filePath, err)
 			_ = c.CloseFile(wfid)
-			return
+			return 1
 		}
 		fmt.Printf("[info] Wrote %d bytes to [%s]\n", n, filePath)
 		if err = c.CloseFile(wfid); err != nil {
@@ -166,7 +206,7 @@ func main() {
 	)
 	if err != nil {
 		fmt.Printf("[error] Error opening file %q: %s\n", filePath, err)
-		return
+		return 1
 	}
 	fmt.Printf("[info] Opened file [%s] (FID 0x%04x)\n", filePath, uint16(fid))
 
@@ -175,7 +215,7 @@ func main() {
 	if err != nil {
 		fmt.Printf("[error] Error reading file %q: %s\n", filePath, err)
 		_ = c.CloseFile(fid)
-		return
+		return 1
 	}
 	fmt.Printf("[info] Read %d bytes from [%s]\n", len(contents), filePath)
 
@@ -184,4 +224,5 @@ func main() {
 	}
 
 	fmt.Printf("----- %s -----\n%s\n----- end -----\n", filePath, string(contents))
+	return 0
 }

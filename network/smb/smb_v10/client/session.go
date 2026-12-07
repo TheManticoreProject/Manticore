@@ -5,7 +5,6 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	spnego_ntlm_negotiate_flags "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message"
@@ -29,8 +28,11 @@ type Session struct {
 	// The SMB connection associated with this session
 	Client *Client
 
-	// The cryptographic session key associated with this session
+	// SessionKey is the user session key. A peer can negotiate its protection
+	// at tree connect. SMB message signing uses the connection signing key.
 	SessionKey []byte
+
+	sessionKeyProtected bool
 
 	// The 2-byte UID for this session
 	SessionUID uint16
@@ -163,6 +165,7 @@ func (s *Session) SessionSetup() error {
 				s.Client.Workstation,
 				useUnicode,
 			)
+			authCtx.OmitNTLMNegotiateIdentity = true
 			// Pass-the-hash: when an NT hash is supplied, authenticate from it instead of the password.
 			authCtx.NTHash = s.Credentials.GetNTHash()
 
@@ -185,21 +188,13 @@ func (s *Session) SessionSetup() error {
 					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_128 |
 					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_56 |
 					spnego_ntlm_negotiate_flags.NTLMSSP_REQUEST_TARGET |
-					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_TARGET_INFO |
-					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_VERSION,
+					spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_TARGET_INFO,
 			)
 			if useUnicode && !negotiateFlags.HasFlag(spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_UNICODE) {
 				negotiateFlags |= spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_UNICODE
 			}
 
-			v := &version.Version{
-				ProductMajorVersion: 5,
-				ProductMinorVersion: 1,
-				ProductBuild:        0,
-				Reserved:            [3]byte{0, 0, 0},
-				NTLMRevision:        version.NTLMSSP_REVISION_W2K3,
-			}
-			negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, v)
+			negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, nil)
 			if err != nil {
 				return fmt.Errorf("failed to create negotiate token: %v", err)
 			}
@@ -494,13 +489,13 @@ func (s *Session) SessionSetup() error {
 		// Clearing signMessages makes the deferred restore undo the arming.
 		signMessages = false
 		signingKey = nil
+	} else if err := authCtx.VerifyServerMechListMIC(authResponse.SecurityBlob); err != nil {
+		return fmt.Errorf("session setup: %w", err)
 	}
 
-	// Persist the derived session key and, when this setup activated signing,
-	// verify the signature on the (successful) AUTHENTICATE response (sequence
-	// number 1) before arming the per-message sequence counter for subsequent
-	// requests.
-	s.SessionKey = signingKey
+	// When this setup activated signing, verify the signature on the successful
+	// AUTHENTICATE response before publishing the session key and arming the
+	// per-message sequence counter.
 	if signMessages {
 		if !signing.Verify(signingKey, rawAuthResponse, 1) {
 			return fmt.Errorf("session setup response failed SMB signature verification")
@@ -510,6 +505,8 @@ func (s *Session) SessionSetup() error {
 		s.Client.Connection.ClientNextSendSequenceNumber = signing.NextRequestSequenceNumber(0)
 	}
 
+	s.SessionKey = signingKey
+	s.sessionKeyProtected = false
 	authenticated = true
 	return nil
 }

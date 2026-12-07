@@ -1,8 +1,8 @@
 package client
 
 import (
-	"github.com/TheManticoreProject/Manticore/network/smb/fingerprint"
 	"net"
+	"runtime"
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/network/smb/common/transport"
@@ -18,11 +18,9 @@ var (
 	// Client.NativeLanMan empty. They must be non-empty: strict servers reject a
 	// session setup whose native strings are blank.
 	//
-	// They come from the fingerprint profile rather than being literals here,
-	// because they reach the wire and describe the sender. They previously read
-	// "Unix" and "Samba", which named a different implementation than this one.
-	DefaultNativeOS     = fingerprint.Default().NativeOS
-	DefaultNativeLanMan = fingerprint.Default().NativeLanMan
+	// The defaults identify the client platform and implementation.
+	DefaultNativeOS     = runtime.GOOS
+	DefaultNativeLanMan = "Manticore"
 )
 
 const (
@@ -70,6 +68,10 @@ type Client struct {
 // Connection represents an established SMB connection between the client and server
 type Connection struct {
 	Server *Server
+
+	// ServerName is the caller-supplied hostname for tree-connect UNC paths.
+	// When empty, those paths use Server.Host.
+	ServerName string
 
 	// ClientNextSendSequenceNumber is the sequence number for the next signed request being sent
 	ClientNextSendSequenceNumber uint32

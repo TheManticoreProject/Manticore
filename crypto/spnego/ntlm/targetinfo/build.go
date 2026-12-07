@@ -1,10 +1,13 @@
 package targetinfo
 
 import (
+	"encoding/binary"
 	"fmt"
+	"time"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/avpair"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
+	msdtyp "github.com/TheManticoreProject/Manticore/windows/ms-dtyp"
 )
 
 // MaxTargetInfoLength is the largest TargetInfo that can be advertised. The
@@ -72,14 +75,20 @@ func Build(pairs []avpair.AvPair) ([]byte, error) {
 	return marshalled, nil
 }
 
-// BuildServerTargetInfo composes the TargetInfo an acceptor advertises: the
-// NetBIOS and DNS computer and domain names, and a timestamp.
-//
-// The names are encoded UTF-16LE, which is how they appear on the wire. A name
-// left empty is omitted rather than advertised as a zero-length pair. The
-// timestamp is included only when non-empty; when it is present a client is
-// required to carry a MIC in its AUTHENTICATE ([MS-NLMP] 3.1.5.1.2), so an
-// acceptor that supplies one must be prepared to verify it.
+// ServerNames holds the names an NTLM acceptor can advertise. Empty names are
+// omitted from the TargetInfo AV pairs.
+type ServerNames struct {
+	NetBIOSComputerName string
+	NetBIOSDomainName   string
+	DNSComputerName     string
+	DNSDomainName       string
+	DNSForestName       string
+}
+
+// BuildServerTargetInfo composes the NetBIOS and DNS computer and domain
+// names with an optional timestamp in the acceptor's TargetInfo. When a
+// timestamp is present, the client should include an AUTHENTICATE MIC
+// ([MS-NLMP] 3.1.5.1.2).
 //
 // Parameters:
 //   - netBIOSComputerName: the server's NetBIOS computer name
@@ -92,6 +101,16 @@ func Build(pairs []avpair.AvPair) ([]byte, error) {
 //   - The marshalled TargetInfo, EOL-terminated
 //   - An error if the list cannot be described on the wire
 func BuildServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerName, dnsDomainName string, timestamp []byte) ([]byte, error) {
+	names := ServerNames{
+		NetBIOSComputerName: netBIOSComputerName,
+		NetBIOSDomainName:   netBIOSDomainName,
+		DNSComputerName:     dnsComputerName,
+		DNSDomainName:       dnsDomainName,
+	}
+	return names.targetInfo(timestamp)
+}
+
+func (names ServerNames) targetInfo(timestamp []byte) ([]byte, error) {
 	pairs := []avpair.AvPair{}
 
 	appendName := func(id avpair.AvId, name string) {
@@ -102,10 +121,11 @@ func BuildServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerNa
 	}
 
 	// The order matches what a Windows server sends.
-	appendName(avpair.MsvAvNbDomainName, netBIOSDomainName)
-	appendName(avpair.MsvAvNbComputerName, netBIOSComputerName)
-	appendName(avpair.MsvAvDnsDomainName, dnsDomainName)
-	appendName(avpair.MsvAvDnsComputerName, dnsComputerName)
+	appendName(avpair.MsvAvNbDomainName, names.NetBIOSDomainName)
+	appendName(avpair.MsvAvNbComputerName, names.NetBIOSComputerName)
+	appendName(avpair.MsvAvDnsDomainName, names.DNSDomainName)
+	appendName(avpair.MsvAvDnsComputerName, names.DNSComputerName)
+	appendName(avpair.MsvAvDnsTreeName, names.DNSForestName)
 
 	if len(timestamp) > 0 {
 		if len(timestamp) != 8 {
@@ -115,4 +135,20 @@ func BuildServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerNa
 	}
 
 	return Build(pairs)
+}
+
+// BuildCurrentServerTargetInfo includes the server's current FILETIME in a
+// locally generated CHALLENGE ([MS-NLMP] 2.2.2.1).
+func BuildCurrentServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerName, dnsDomainName string) ([]byte, error) {
+	return BuildServerTargetInfo(netBIOSComputerName, netBIOSDomainName, dnsComputerName, dnsDomainName, currentTimestamp())
+}
+
+// CurrentTargetInfo builds TargetInfo with the configured names and current FILETIME.
+func (names ServerNames) CurrentTargetInfo() ([]byte, error) {
+	return names.targetInfo(currentTimestamp())
+}
+
+func currentTimestamp() []byte {
+	now := msdtyp.NewFILETIMEFromTime(time.Now()).Uint64()
+	return binary.LittleEndian.AppendUint64(nil, now)
 }

@@ -10,9 +10,11 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	"github.com/TheManticoreProject/Manticore/logger"
+	"github.com/TheManticoreProject/Manticore/network/netbios/nbt"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/capabilities"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/securitymode"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
@@ -153,29 +155,61 @@ func (c *Connection) negotiateResponse(revision dialects.Dialect, contexts []*co
 	// referral for an unknown path then returns STATUS_NOT_FOUND.
 	c.capabilities = capabilities.SMB2_GLOBAL_CAP_DFS
 	if dialectRank[revision] >= dialectRank[dialects.SMB2_DIALECT_2_1_0] || revision == dialects.SMB2_DIALECT_WILDCARD {
-		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_LEASING | capabilities.SMB2_GLOBAL_CAP_LARGE_MTU
+		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_LEASING
+		// NetBIOS Session Service uses single-credit I/O (MS-SMB2 3.3.5.4).
+		if _, netbios := c.transport.(*nbt.NBTTransport); !netbios {
+			c.capabilities |= capabilities.SMB2_GLOBAL_CAP_LARGE_MTU
+		}
 	}
 	if (revision == dialects.SMB2_DIALECT_3_0_0 || revision == dialects.SMB2_DIALECT_3_0_2) && c.cipher != 0 {
 		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_ENCRYPTION
 	}
-
-	maxRead, maxWrite := config.MaxReadSize, config.MaxWriteSize
-	if !c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
-		maxRead, maxWrite = min(maxRead, 1<<16), min(maxWrite, 1<<16)
+	if security.IsSMB3(revision) && c.server.hasDirectoryLeasing() {
+		c.capabilities |= capabilities.SMB2_GLOBAL_CAP_DIRECTORY_LEASING
 	}
+	if security.IsSMB3(revision) && c.server.config.EnableMultiChannel {
+		if _, netbios := c.transport.(*nbt.NBTTransport); !netbios {
+			c.capabilities |= capabilities.SMB2_GLOBAL_CAP_MULTI_CHANNEL
+		}
+	}
+
+	maxRead := c.negotiatedReadLimit()
+	maxWrite := c.negotiatedWriteLimit()
+	c.maxTransactSize = max(maxRead, maxWrite)
 
 	resp := commands.NewNegotiateResponse()
 	resp.SecurityMode = c.securityMode
 	resp.DialectRevision = revision
 	resp.ServerGuid = config.ServerGUID
 	resp.Capabilities = c.capabilities
-	resp.MaxTransactSize = max(maxRead, maxWrite)
+	resp.MaxTransactSize = c.maxTransactSize
 	resp.MaxReadSize = maxRead
 	resp.MaxWriteSize = maxWrite
 	resp.SystemTime = filetime(time.Now())
 	resp.SecurityBuffer = c.server.negotiateHint()
 	resp.Contexts = contexts
 	return resp
+}
+
+func (c *Connection) negotiatedReadLimit() uint32 {
+	return c.negotiatedIOLimit(c.server.config.MaxReadSize, commands.ReadResponseFixedSize)
+}
+
+func (c *Connection) negotiatedWriteLimit() uint32 {
+	return c.negotiatedIOLimit(c.server.config.MaxWriteSize, commands.WriteRequestFixedSize)
+}
+
+// negotiatedIOLimit combines the configuration, credit model, and transport
+// framing overhead so the advertised maximum fits in one message.
+func (c *Connection) negotiatedIOLimit(configured uint32, fixedSize int) uint32 {
+	limit := c.transportFrameLimit() - header.SMB2_HEADER_SIZE - fixedSize
+	if c.cipher != 0 {
+		limit -= security.TransformHeaderSize
+	}
+	if !c.capabilities.Has(capabilities.SMB2_GLOBAL_CAP_LARGE_MTU) {
+		limit = min(limit, 1<<16)
+	}
+	return min(configured, uint32(limit))
 }
 
 // negotiateHint is the SPNEGO token listing the mechanisms the server accepts,
@@ -185,7 +219,7 @@ func (s *Server) negotiateHint() []byte {
 	if s.config.Kerberos != nil {
 		mechs = []asn1.ObjectIdentifier{spnego.MSKerberosOID, spnego.KerberosOID, spnego.NtlmOID}
 	}
-	hint, err := spnego.NewNegTokenInit(mechs, asn1.BitString{}, nil, nil).Marshal()
+	hint, err := spnego.CreateNegTokenInit2Hint(mechs)
 	if err != nil {
 		return nil
 	}

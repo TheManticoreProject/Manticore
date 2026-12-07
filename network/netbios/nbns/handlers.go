@@ -60,21 +60,21 @@ func (h *PacketHandler) SetRedirectManager(r *RedirectManager) { h.redirect = r 
 
 // dispatch runs the NBNS opcode switch shared by the UDP and TCP responders,
 // filling response for the received packet based on its OPCODE (RFC 1002 4.2).
+// It returns false for a request that should receive no response.
 // sendWACK, when non-nil, emits the intermediate WAIT FOR ACKNOWLEDGEMENT (WACK)
 // datagram ahead of a deferred registration's final response; the TCP path
 // passes nil because it returns a single framed response. The NAME QUERY
 // spoofing path is handled by the UDP responder before dispatch, as it may
 // intentionally leave a query unanswered.
-func (h *PacketHandler) dispatch(packet, response *NBNSPacket, sendWACK func(*NBNSPacket)) {
+func (h *PacketHandler) dispatch(packet, response *NBNSPacket, sendWACK func(*NBNSPacket)) bool {
 	switch packet.Header.Flags & OpcodeMask {
 	case OpNameQuery:
 		if h.nodeStatusEnabled && h.isNodeStatusQuery(packet) {
 			// A NODE STATUS REQUEST shares the query opcode and is distinguished
 			// only by its NBSTAT question type; answer it from the name table.
-			h.handleNodeStatus(packet, response)
-		} else {
-			h.handleNameQueryWithRedirect(packet, response)
+			return h.handleNodeStatus(packet, response)
 		}
+		h.handleNameQueryWithRedirect(packet, response)
 	case OpRegistration:
 		if h.challenger != nil {
 			// Defend owned names: emit an intermediate WACK to the requestor
@@ -95,6 +95,7 @@ func (h *PacketHandler) dispatch(packet, response *NBNSPacket, sendWACK func(*NB
 	default:
 		response.Header.Flags |= RcodeNotImpl
 	}
+	return true
 }
 
 // finishNameResponse shapes response as the answer to a name registration,
@@ -120,22 +121,30 @@ func (h *PacketHandler) isNodeStatusQuery(request *NBNSPacket) bool {
 }
 
 // handleNodeStatus answers a NODE STATUS REQUEST with the local name table (RFC
-// 1002 4.2.18): a single NBSTAT answer record whose RDATA lists every registered
-// name as a NODE_NAME entry (with NAME_FLAGS reflecting group/active/conflict)
-// followed by the STATISTICS block carrying the configured adapter MAC. The
-// answer echoes the request's question name (the reserved "*" wildcard), which
-// the label-sequence marshaller encodes directly.
-func (h *PacketHandler) handleNodeStatus(request *NBNSPacket, response *NBNSPacket) {
-	response.Header.Flags = FlagResponse | FlagAuthoritative
-
+// 1002 4.2.18): a single NBSTAT answer record whose RDATA lists active names
+// in the scope of the request, followed by the STATISTICS block carrying the
+// configured adapter MAC. A request can query the wildcard or an owned name.
+func (h *PacketHandler) handleNodeStatus(request *NBNSPacket, response *NBNSPacket) bool {
 	var name *NetBIOSName
 	if len(request.Questions) > 0 {
 		name = request.Questions[0].Name
 	} else {
-		name = &NetBIOSName{Name: "*"}
+		name = &NetBIOSName{Name: nodeStatusWildcardName}
 	}
 
-	rdata := buildNodeStatusRData(h.nbns.NameTable(), h.nodeStatusMAC)
+	names := h.nbns.nameTable(name)
+	if names == nil {
+		return false
+	}
+	if name.Name == "*" {
+		// The decoder trimmed the spaces from this specific name. Restore
+		// a space so the encoder will use space padding for the answer.
+		specificName := *name
+		specificName.Name += " "
+		name = &specificName
+	}
+	response.Header.Flags = FlagResponse | FlagAuthoritative
+	rdata := buildNodeStatusRData(names, h.nodeStatusMAC)
 	response.Answers = append(response.Answers, NBNSResourceRecord{
 		Name:     name,
 		Type:     QuestionTypeNBSTAT,
@@ -145,6 +154,7 @@ func (h *PacketHandler) handleNodeStatus(request *NBNSPacket, response *NBNSPack
 		RData:    rdata,
 	})
 	response.Header.Answers = uint16(len(response.Answers))
+	return true
 }
 
 // handleNameQuery processes a name query request
@@ -153,6 +163,14 @@ func (h *PacketHandler) handleNameQuery(request *NBNSPacket, response *NBNSPacke
 		owners, nameType, ttl, err := h.nbns.QueryName(q.Name.Name, q.Name.ScopeID)
 		if err != nil {
 			response.Header.Flags |= RcodeNameError
+			if request.Header.Flags&(FlagBroadcast|FlagRecursion) == FlagRecursion &&
+				q.Type == QuestionTypeNB && q.Class == QuestionClassIn {
+				// RFC 1002 section 4.2.14 places a NULL RR after the zero
+				// section counts. RA stays clear for the local name table.
+				response.Header.Flags |= FlagRecursion
+				response.Answers = []NBNSResourceRecord{{Name: q.Name, Type: 0x000a, Class: QuestionClassIn}}
+				response.Header.Answers = 0
+			}
 			return
 		}
 

@@ -1,10 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
 
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/capabilities"
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/dialects"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/message/commands/codes"
@@ -16,9 +19,9 @@ import (
 )
 
 // writeAndxOverhead is the space a WriteAndx request needs beyond its data: the
-// SMB header, the 28-byte parameter words of the 64-bit-offset form (OffsetHigh is
-// sent once the offset reaches 4 GiB) with their WordCount, the ByteCount and the
-// pad byte. Reserving it keeps a chunk inside the negotiated buffer at any offset.
+// SMB header, the 28-byte parameter words of the 64-bit-offset form with their
+// WordCount, the ByteCount and the pad byte. Reserving it keeps a chunk inside
+// the negotiated buffer at any offset.
 const writeAndxOverhead = header.SMB_HEADER_SIZE + 1 + 28 + 2 + 1
 
 // FID is an opaque file handle returned by the server for an open file or directory.
@@ -168,7 +171,14 @@ func (c *Client) OpenFileWithAttributes(path string, desiredAccess, shareAccess,
 	}
 
 	if response.Header.Status != 0x00000000 {
-		return 0, fmt.Errorf("NtCreateAndx failed: 0x%08x", response.Header.Status)
+		detail := fmt.Sprintf("NtCreateAndx failed: 0x%08x", response.Header.Status)
+		if !response.Header.Flags2.IsNTStatusErrorCodes() {
+			return 0, errors.New(detail)
+		}
+		return 0, &nt_status.StatusError{
+			Code:    nt_status.NT_STATUS(response.Header.Status),
+			Message: detail,
+		}
 	}
 
 	createResponse, ok := response.Command.(*commands.NtCreateAndxResponse)
@@ -209,8 +219,8 @@ func (c *Client) CloseFile(fid FID) error {
 }
 
 // ReadFile reads up to maxLen bytes starting at offset from the file referenced by
-// fid. It issues as many ReadAndx requests as required, stopping at maxLen, at the
-// first short read (end of file), or at a named-pipe message longer than the read
+// fid. It issues as many ReadAndx requests as required, stopping at maxLen, at
+// end of file, or at a named-pipe message longer than the read
 // (STATUS_BUFFER_OVERFLOW), whose first part it returns without an error.
 //
 // Wire: ReadAndxRequest / ReadAndxResponse.
@@ -221,13 +231,24 @@ func (c *Client) ReadFile(fid FID, offset uint64, maxLen uint32) ([]byte, error)
 
 	// Bound each read by what the server will accept in a single response. Leave room
 	// for the SMB header and the ReadAndx parameter/data framing.
-	chunkSize := uint32(0xFF00)
-	if c.Connection.Server != nil && c.Connection.Server.MaxBufferSize > 0 {
-		if budget := c.Connection.Server.MaxBufferSize; budget < chunkSize+512 {
+	regularChunkSize := uint32(0xFF00)
+	server := c.Connection.Server
+	if server != nil && server.MaxBufferSize > 0 {
+		if budget := server.MaxBufferSize; budget < regularChunkSize+512 {
 			if budget <= 512 {
 				return nil, fmt.Errorf("negotiated MaxBufferSize (%d) too small to read", budget)
 			}
-			chunkSize = budget - 512
+			regularChunkSize = budget - 512
+		}
+	}
+	chunkSize := regularChunkSize
+	if server != nil && server.Capabilities&capabilities.CAP_LARGE_READX != 0 && !c.Connection.IsSigningActive {
+		// Session setup echoes the advertised capability. Limit oversized reads
+		// to disk trees so pipe reads keep their message and timeout semantics.
+		tree, _ := c.Connection.TreeConnectTable[c.Session.TreeID].(*commands.TreeConnectAndxResponse)
+		if tree != nil && bytes.HasPrefix(tree.Service, []byte("A:\x00")) {
+			// Use the 60 KiB buffer documented in MS-CIFS Appendix A, note 92.
+			chunkSize = max(chunkSize, 0xF000-512)
 		}
 	}
 
@@ -246,9 +267,8 @@ func (c *Client) ReadFile(fid FID, offset uint64, maxLen uint32) ([]byte, error)
 		cmd := commands.NewReadAndxRequest()
 		cmd.FID = types.USHORT(fid)
 		cmd.Offset = types.ULONG(uint32(absOffset))
-		// Carry the upper 32 bits of the file offset so reads past 4 GiB target the
-		// correct location. ReadAndxRequest emits the 0x0C (64-bit) form when OffsetHigh
-		// is non-zero; for offsets below 4 GiB this stays zero and the 0x0A form is used.
+		// MS-CIFS 2.2.4.42 prefers the 64-bit form with the NT LAN Manager dialect.
+		cmd.Use64BitOffset = c.Connection.SelectedDialect == dialects.DIALECT_NT_LM_0_12
 		cmd.OffsetHigh = types.ULONG(uint32(absOffset >> 32))
 		cmd.MaxCountOfBytesToReturn = types.USHORT(want)
 		cmd.MinCountOfBytesToReturn = types.USHORT(0)
@@ -296,10 +316,13 @@ func (c *Client) ReadFile(fid FID, offset uint64, maxLen uint32) ([]byte, error)
 
 		result = append(result, raw[dataOff:dataOff+dataLen]...)
 
-		// A short read means we have reached the end of the file. A pipe message
-		// longer than the read also ends it; the caller reads the rest.
 		if uint32(dataLen) < want || overflow {
-			break
+			if overflow || uint32(dataLen) < regularChunkSize {
+				break
+			}
+			// A peer can cap an oversized disk read below the requested length.
+			// Continue with the ordinary budget before treating a short read as EOF.
+			chunkSize = regularChunkSize
 		}
 	}
 
@@ -345,8 +368,8 @@ func (c *Client) WriteFile(fid FID, offset uint64, data []byte) (int, error) {
 		cmd := commands.NewWriteAndxRequest()
 		cmd.FID = types.USHORT(fid)
 		cmd.Offset = types.ULONG(uint32(absOffset))
-		// Carry the upper 32 bits of the file offset so writes past 4 GiB land at the
-		// correct location instead of wrapping at 2^32.
+		// MS-CIFS 2.2.4.43 prefers the 64-bit form with the NT LAN Manager dialect.
+		cmd.Use64BitOffset = c.Connection.SelectedDialect == dialects.DIALECT_NT_LM_0_12
 		cmd.OffsetHigh = types.ULONG(uint32(absOffset >> 32))
 		cmd.Timeout = types.ULONG(0)
 		cmd.WriteMode = types.USHORT(0)

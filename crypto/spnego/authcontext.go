@@ -43,6 +43,10 @@ type AuthContext struct {
 	// NTLM specific fields
 	NTLMChallenge *challenge.ChallengeMessage
 
+	// OmitNTLMNegotiateIdentity leaves DomainName and Workstation empty in the
+	// NTLM NEGOTIATE. The account identity is still sent in AUTHENTICATE.
+	OmitNTLMNegotiateIdentity bool
+
 	// NegotiateMessageBytes retains the raw NTLM NEGOTIATE_MESSAGE that was sent,
 	// so the AUTHENTICATE MIC can be computed over NEGOTIATE||CHALLENGE||AUTHENTICATE.
 	NegotiateMessageBytes []byte
@@ -83,6 +87,12 @@ type KerberosProvider interface {
 	// SessionKey returns the established context key used for message
 	// signing/sealing after the exchange completes.
 	SessionKey() []byte
+}
+
+// NTLMFlags returns the flags carried by the last NTLM AUTHENTICATE message.
+// Call it after CreateAuthenticateTokenFromChallengeToken succeeds.
+func (ctx *AuthContext) NTLMFlags() flags.NegotiateFlags {
+	return ctx.authenticateFlags
 }
 
 // GetSessionKey returns the session key derived during authentication, or nil if

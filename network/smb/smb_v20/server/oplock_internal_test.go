@@ -28,17 +28,19 @@ func TestOplockTableDropsFilesWithoutGrants(t *testing.T) {
 	tree := &Tree{Share: &Share{Name: "files"}}
 	conn := &Connection{transport: discardTransport{}}
 	session := &Session{}
-	request := &commands.CreateRequest{RequestedOplockLevel: commands.SMB2_OPLOCK_LEVEL_II}
 
 	var actors, holders []*Open
 	for i := 0; i < 50; i++ {
 		path := "file" + strconv.Itoa(i) + ".txt"
-		holder := &Open{session: session, tree: tree, path: path}
-		if level, _ := table.grant(conn, holder, request); level != commands.SMB2_OPLOCK_LEVEL_II {
+		file := &fileByteRangeLocks{}
+		holder := &Open{session: session, tree: tree, path: path, byteLocks: file}
+		resp := &response{}
+		if level, _ := table.grant(conn, holder, commands.SMB2_OPLOCK_LEVEL_II, nil, resp, false); level != commands.SMB2_OPLOCK_LEVEL_II {
 			t.Fatalf("grant = level %d, want level II", level)
 		}
+		resp.onSent(nil)
 		// The writer holds no oplock of its own, so the break empties the file.
-		actor := &Open{session: session, tree: tree, path: path}
+		actor := &Open{session: session, tree: tree, path: path, byteLocks: file}
 		table.breakOthers(actor)
 		actors, holders = append(actors, actor), append(holders, holder)
 	}

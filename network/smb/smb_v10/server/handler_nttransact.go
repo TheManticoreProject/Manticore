@@ -13,6 +13,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/subcommands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/types"
 	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
+	"github.com/TheManticoreProject/Manticore/windows/filesystem"
 )
 
 // ntTransactResponseWordCount is the fixed word count of an NT_TRANSACT response
@@ -362,26 +363,47 @@ func handleNtTransactIoctl(conn *Connection, req *message.Message, reassembly *t
 		return nil, nil, nt_status.NT_STATUS_INVALID_PARAMETER
 	}
 
+	// IsFsctl occupies the low byte. Reject device IOCTLs before dispatch
+	// ([MS-SMB] 3.3.5.11.1).
+	if uint8(reassembly.setup[3]) == 0 {
+		return nil, nil, nt_status.NT_STATUS_NOT_SUPPORTED
+	}
+
 	// The function code spans two setup words, low half first.
 	functionCode := uint32(reassembly.setup[0]) | uint32(reassembly.setup[1])<<16
-	fid := uint16(reassembly.setup[2])
+	handler, ok := fsctlHandlers[functionCode]
+	if !ok {
+		logger.Debugf("SMB1 server: %s asked for FSCTL 0x%08X, which is not served", conn.Remote, functionCode)
+		// An undefined control fails at the SMB layer before handle lookup
+		// ([MS-SMB] 3.3.5.11.1).
+		if !isDefinedNtTransactFSCTL(functionCode) {
+			return nil, nil, nt_status.NT_STATUS_NOT_SUPPORTED
+		}
+	}
 
+	fid := uint16(reassembly.setup[2])
 	open, status := conn.openFor(req, fid)
 	if status != nt_status.NT_STATUS_SUCCESS {
 		return nil, nil, status
 	}
-
-	handler, ok := fsctlHandlers[functionCode]
 	if !ok {
-		logger.Debugf("SMB1 server: %s asked for FSCTL 0x%08X, which is not served", conn.Remote, functionCode)
-		// The status a client expects for a control code the device does not
-		// implement, which it treats as "this feature is absent" rather than as a
-		// failure of the request.
 		return nil, nil, nt_status.NT_STATUS_INVALID_DEVICE_REQUEST
 	}
 
 	data, status := handler(conn, open, reassembly.data)
 	return nil, data, status
+}
+
+// isDefinedNtTransactFSCTL recognizes the SMB-specific extensions in [MS-SMB]
+// 2.2.7.2.1 and the generic network controls in [MS-FSCC] 2.3.
+func isDefinedNtTransactFSCTL(code uint32) bool {
+	switch code {
+	case subcommands.FSCTL_SRV_ENUMERATE_SNAPSHOTS,
+		subcommands.FSCTL_SRV_REQUEST_RESUME_KEY, subcommands.FSCTL_SRV_COPYCHUNK:
+		return true
+	default:
+		return filesystem.IsGenericNetworkFSCTL(code)
+	}
 }
 
 // fsctlHandler answers one file-system control code.

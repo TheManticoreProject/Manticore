@@ -60,11 +60,9 @@ func (ctx *AuthContext) VerifyServerMechListMIC(finalToken []byte) error {
 
 	resp, err := parseFinalNegTokenResp(finalToken)
 	if err != nil {
-		// A final token this client cannot parse is not evidence of tampering;
-		// the exchange has already completed at the SMB layer.
-		return nil
+		return fmt.Errorf("spnego: cannot decode the completion token for mechListMIC verification: %w", err)
 	}
-	if len(resp.MechListMIC) == 0 {
+	if resp.MechListMIC == nil {
 		return nil
 	}
 	if len(resp.MechListMIC) != security.SignatureSize {
@@ -80,6 +78,67 @@ func (ctx *AuthContext) VerifyServerMechListMIC(finalToken []byte) error {
 	copy(sig[:], resp.MechListMIC)
 	if err := sec.VerifySignature(ctx.MechListDER, sig); err != nil {
 		return fmt.Errorf("spnego: server mechListMIC does not verify over the advertised mech list: %w", err)
+	}
+	return nil
+}
+
+// verifyMechListMIC verifies the initiator's MIC and returns the acceptor's MIC
+// for the completion token (RFC 4178 section 5(c)). SPNEGO has no mechanism list
+// in raw NTLM exchanges.
+func (ctx *AcceptContext) verifyMechListMIC(sessionKey []byte) ([]byte, error) {
+	mic := initiatorMechListMIC(ctx.RawAuthenticateToken)
+	if mic == nil {
+		if ctx.fallbackMechList != nil && ctx.Challenge.NegotiateFlags.HasFlag(flags.NTLMSSP_NEGOTIATE_SIGN|flags.NTLMSSP_NEGOTIATE_SEAL) {
+			return nil, fmt.Errorf("spnego: initiator mechListMIC is required after mechanism fallback")
+		}
+		return nil, nil
+	}
+	mechList := ctx.fallbackMechList
+	if mechList == nil {
+		init, err := ParseNegTokenInit(ctx.RawNegotiateToken)
+		if err != nil || len(init.MechTypes) == 0 {
+			return nil, nil
+		}
+		mechList, err = MarshalMechTypeList(init.MechTypes)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(mic) != security.SignatureSize {
+		return nil, fmt.Errorf("spnego: initiator mechListMIC is %d bytes, want %d", len(mic), security.SignatureSize)
+	}
+
+	sec, err := security.NewAcceptorContext(sessionKey, ctx.Authenticate.NegotiateFlags)
+	if err != nil {
+		return nil, fmt.Errorf("spnego: cannot key the mechListMIC check: %w", err)
+	}
+
+	var sig [security.SignatureSize]byte
+	copy(sig[:], mic)
+	if err := sec.VerifySignature(mechList, sig); err != nil {
+		return nil, fmt.Errorf("spnego: initiator mechListMIC did not verify: %w", err)
+	}
+	reply := sec.Sign(mechList)
+	return reply[:], nil
+}
+
+// initiatorMechListMIC handles the continuation framing accepted by
+// extractNTLMMessage, including a GSS-wrapped response.
+func initiatorMechListMIC(token []byte) []byte {
+	if resp, err := parseFinalNegTokenResp(token); err == nil {
+		return resp.MechListMIC
+	}
+	inner, err := unwrapSPNEGO(token)
+	if err != nil {
+		return nil
+	}
+	var init NegTokenInit
+	if err := init.Unmarshal(inner); err == nil && len(init.MechToken) != 0 {
+		return init.MechTokenMIC
+	}
+	var resp NegTokenResp
+	if _, err := resp.Unmarshal(inner); err == nil {
+		return resp.MechListMIC
 	}
 	return nil
 }

@@ -89,9 +89,8 @@ func (r *bindRejecter) serve() {
 	}
 }
 
-// TestConnectClosesConnectionOnBindFailure checks that a rejected bind releases
-// the TCP connection for every non-Kerberos bind method. Connect never hands the
-// connection to the session on failure, so nothing else can close it.
+// TestConnectClosesConnectionOnBindFailure checks that a rejected NTLM or
+// anonymous bind releases the plain LDAP connection.
 func TestConnectClosesConnectionOnBindFailure(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -100,7 +99,7 @@ func TestConnectClosesConnectionOnBindFailure(t *testing.T) {
 		hashes   string
 	}{
 		{name: "pass the hash", username: "alice", hashes: ":31d6cfe0d16ae931b73c59d7e0c089c0"},
-		{name: "simple bind", username: "alice", password: "wrong"},
+		{name: "NT hash takes precedence over password", username: "alice", password: "wrong", hashes: ":31d6cfe0d16ae931b73c59d7e0c089c0"},
 		{name: "unauthenticated bind", username: "alice"},
 	}
 

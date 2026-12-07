@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -48,7 +50,7 @@ type LocalFileSystem struct {
 	// readOnly refuses every modifying operation at the backend, independently of
 	// the share's own flag, so a caller can hand out a genuinely read-only
 	// backend.
-	readOnly bool
+	readOnly atomic.Bool
 }
 
 // NewLocalFileSystem roots a file system at a directory on the host.
@@ -109,7 +111,12 @@ func rel(path string) string {
 
 // SetReadOnly refuses every modifying operation at the backend.
 func (fs *LocalFileSystem) SetReadOnly(readOnly bool) {
-	fs.readOnly = readOnly
+	fs.readOnly.Store(readOnly)
+}
+
+// IsReadOnly reports whether the backend refuses modifying operations.
+func (fs *LocalFileSystem) IsReadOnly() bool {
+	return fs.readOnly.Load()
 }
 
 // Close releases the handle held on the share directory. The file system is
@@ -225,27 +232,25 @@ func translate(err error) error {
 // attrOf renders a host entry.
 func attrOf(name string, info os.FileInfo) FileAttr {
 	modified := info.ModTime().UTC()
-	return FileAttr{
-		Name:  name,
-		IsDir: info.IsDir(),
-		Size:  info.Size(),
-		// The host does not report an allocation size portably, so it is the
-		// length rounded up to a 512-byte boundary, which is what a client uses
-		// it for.
-		AllocationSize: (info.Size() + 511) / 512 * 512,
+	attr := FileAttr{
+		Name:           name,
+		IsDir:          info.IsDir(),
+		Size:           info.Size(),
+		AllocationSize: roundFileAllocation(localAllocatedBytes(info)),
 		ReadOnly:       info.Mode().Perm()&0o200 == 0,
-		// Only one timestamp is portable, so it stands for all four rather than
-		// reporting a zero a client would render as the year 1601.
+		// Use the modification time if the host metadata lacks a distinct time.
 		Created:  modified,
 		Accessed: modified,
 		Modified: modified,
 		Changed:  modified,
 	}
+	applyHostFileTimes(info, &attr)
+	return attr
 }
 
 // Open opens or creates a file.
 func (fs *LocalFileSystem) Open(path string, flags OpenFlags) (File, error) {
-	if fs.readOnly && (flags.Write || flags.Create || flags.CreateNew || flags.Truncate) {
+	if fs.IsReadOnly() && (flags.Write || flags.Create || flags.CreateNew || flags.Truncate) {
 		return nil, ErrReadOnly
 	}
 
@@ -264,7 +269,7 @@ func (fs *LocalFileSystem) Open(path string, flags OpenFlags) (File, error) {
 		if flags.CreateNew {
 			return nil, ErrExists
 		}
-		return &localFile{fs: fs, name: name, directory: true}, nil
+		return fs.openDirectory(name, info), nil
 	} else if statErr == nil && flags.Directory {
 		return nil, ErrNotDirectory
 	} else if statErr == nil && !info.Mode().IsRegular() {
@@ -311,7 +316,8 @@ func (fs *LocalFileSystem) Open(path string, flags OpenFlags) (File, error) {
 		if err := fs.rootDir.Mkdir(name, 0o750); err != nil {
 			return nil, translate(err)
 		}
-		return &localFile{fs: fs, name: name, directory: true}, nil
+		created, _ := fs.rootDir.Lstat(name)
+		return fs.openDirectory(name, created), nil
 	}
 
 	// A create through a dangling link would make the file at the link's
@@ -378,7 +384,7 @@ func (fs *LocalFileSystem) openRegular(name string, mode int, perm os.FileMode, 
 // Returns:
 //   - An error if either path is unusable or the host refuses the link
 func (fs *LocalFileSystem) Link(existing, target string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 
@@ -399,7 +405,8 @@ func (fs *LocalFileSystem) Link(existing, target string) error {
 
 // Stat describes a path.
 func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
-	info, err := fs.rootDir.Stat(rel(path))
+	relative := rel(path)
+	info, err := fs.rootDir.Stat(relative)
 	if err != nil {
 		return FileAttr{}, translate(err)
 	}
@@ -407,12 +414,20 @@ func (fs *LocalFileSystem) Stat(path string) (FileAttr, error) {
 	if name == "" {
 		name = fs.label
 	}
-	return attrOf(name, info), nil
+	attr := attrOf(name, info)
+	attr.FileID, attr.VolumeID = fs.fileIdentity(relative, info, nil)
+	return attr, nil
+}
+
+// Lstat describes a directory entry without following a final symlink.
+func (fs *LocalFileSystem) Lstat(path string) (os.FileInfo, error) {
+	info, err := fs.rootDir.Lstat(rel(path))
+	return info, translate(err)
 }
 
 // SetAttr applies the selected fields.
 func (fs *LocalFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	name := rel(path)
@@ -461,7 +476,7 @@ func (fs *LocalFileSystem) SetAttr(path string, attr FileAttr, mask AttrMask) er
 // The name is resolved without following a link in its final element, so
 // deleting a symbolic link removes the link rather than what it points at.
 func (fs *LocalFileSystem) Remove(path string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	name := rel(path)
@@ -486,7 +501,7 @@ func (fs *LocalFileSystem) Remove(path string) error {
 // moves the link, and renaming onto one replaces the link rather than writing
 // through it.
 func (fs *LocalFileSystem) Rename(oldPath, newPath string, replace bool) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	oldName := rel(oldPath)
@@ -512,7 +527,7 @@ func (fs *LocalFileSystem) Rename(oldPath, newPath string, replace bool) error {
 
 // Mkdir creates a directory.
 func (fs *LocalFileSystem) Mkdir(path string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	name := rel(path)
@@ -524,7 +539,7 @@ func (fs *LocalFileSystem) Mkdir(path string) error {
 
 // Rmdir removes an empty directory.
 func (fs *LocalFileSystem) Rmdir(path string) error {
-	if fs.readOnly {
+	if fs.IsReadOnly() {
 		return ErrReadOnly
 	}
 	if path == "" {
@@ -542,6 +557,22 @@ func (fs *LocalFileSystem) Rmdir(path string) error {
 		return ErrNotDirectory
 	}
 	return translate(fs.rootDir.Remove(name))
+}
+
+// DirectoryEmpty reports whether a directory has any physical children.
+func (fs *LocalFileSystem) DirectoryEmpty(path string) (bool, error) {
+	dir, err := fs.rootDir.OpenFile(rel(path), os.O_RDONLY|openNonBlock, 0)
+	if err != nil {
+		return false, translate(err)
+	}
+	defer dir.Close()
+	if _, err := dir.Readdirnames(1); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		return false, translate(err)
+	}
+	return false, nil
 }
 
 // ReadDir lists the entries of a directory that match pattern.
@@ -578,7 +609,9 @@ func (fs *LocalFileSystem) ReadDir(path, pattern string) ([]DirEntry, error) {
 		if err != nil {
 			continue
 		}
-		listed = append(listed, DirEntry{Attr: attrOf(entry.Name(), entryInfo)})
+		attr := attrOf(entry.Name(), entryInfo)
+		attr.FileID, attr.VolumeID = fs.fileIdentity(rel(joinPath(path, entry.Name())), entryInfo, nil)
+		listed = append(listed, DirEntry{Attr: attr})
 	}
 
 	sort.Slice(listed, func(i, j int) bool { return listed[i].Attr.Name < listed[j].Attr.Name })
@@ -594,8 +627,8 @@ func (fs *LocalFileSystem) VolumeInfo() (VolumeInfo, error) {
 		// path-derived fallback (see NewLocalFileSystem).
 		SerialNumber:             fs.serial,
 		CreationTime:             fs.created,
-		SectorsPerAllocationUnit: 8,
-		BytesPerSector:           512,
+		SectorsPerAllocationUnit: defaultSectorsPerAllocationUnit,
+		BytesPerSector:           defaultBytesPerSector,
 	}
 	// Report the real capacity and free space of the host volume backing the
 	// share. A share that advertised zero capacity (the former default) is both a
@@ -620,13 +653,39 @@ func serialNumberOf(path string) uint32 {
 	return sum
 }
 
-// localFile is an open handle onto a host file. A directory handle carries no
-// file, because SMB only ever uses one to query metadata.
+// localFile is an open handle onto a host file or directory.
 type localFile struct {
 	fs        *LocalFileSystem
 	file      *os.File
 	name      string // root-relative name
 	directory bool
+
+	// directoryHandle is used only for queries that need to track the opened
+	// directory itself, even when its original path is moved or replaced.
+	directoryHandle *os.File
+}
+
+func (fs *LocalFileSystem) openDirectory(name string, expected os.FileInfo) *localFile {
+	local := &localFile{fs: fs, name: name, directory: true}
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows") || expected == nil || !expected.IsDir() {
+		return local
+	}
+	dir, err := fs.rootDir.OpenRoot(name)
+	if err != nil {
+		return local
+	}
+	defer dir.Close()
+	handle, err := dir.Open(".")
+	if err != nil {
+		return local
+	}
+	info, err := handle.Stat()
+	if err != nil || !os.SameFile(info, expected) {
+		handle.Close()
+		return local
+	}
+	local.directoryHandle = handle
+	return local
 }
 
 func (f *localFile) ReadAt(p []byte, off int64) (int, error) {
@@ -683,10 +742,15 @@ func (f *localFile) Stat() (FileAttr, error) {
 		// The share root reports the directory's own name, as before.
 		name = filepath.Base(f.fs.root)
 	}
-	return attrOf(name, info), nil
+	attr := attrOf(name, info)
+	attr.FileID, attr.VolumeID = f.fs.fileIdentity(f.name, info, f.file)
+	return attr, nil
 }
 
 func (f *localFile) Close() error {
+	if f.directoryHandle != nil {
+		return translate(f.directoryHandle.Close())
+	}
 	if f.file == nil {
 		return nil
 	}

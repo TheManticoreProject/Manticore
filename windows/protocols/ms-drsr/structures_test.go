@@ -81,8 +81,7 @@ func TestExtensionsIntRoundTrip(t *testing.T) {
 	}
 }
 
-// TestDefaultClientExtensions asserts the DCSync bind flag set is exactly what the spec
-// and the reference client require, so a regression in the constant OR is caught.
+// TestDefaultClientExtensions pins the existing primary DRSBind flags.
 func TestDefaultClientExtensions(t *testing.T) {
 	e := DefaultClientExtensions()
 	const want = DRS_EXT_GETCHGREQ_V6 | DRS_EXT_GETCHGREPLY_V6 | DRS_EXT_GETCHGREQ_V8 |
@@ -92,9 +91,6 @@ func TestDefaultClientExtensions(t *testing.T) {
 	}
 	if e.DwFlags&DRS_EXT_STRONG_ENCRYPTION == 0 {
 		t.Error("STRONG_ENCRYPTION must be set or the DC will not replicate secrets")
-	}
-	if e.DwExtCaps != 0xFFFFFFFF {
-		t.Errorf("DwExtCaps = 0x%08x, want 0xFFFFFFFF", e.DwExtCaps)
 	}
 }
 

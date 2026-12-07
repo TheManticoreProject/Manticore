@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -19,12 +21,13 @@ import (
 
 // Config configures a Server. Zero values select the defaults.
 type Config struct {
-	// ServerName, DomainName, DNSComputerName and DNSDomainName are advertised
-	// in the NTLM CHALLENGE. Empty names are omitted.
+	// These names are advertised in the NTLM CHALLENGE. DNSForestName is the
+	// FQDN of the forest, when known. Empty names are omitted.
 	ServerName      string
 	DomainName      string
 	DNSComputerName string
 	DNSDomainName   string
+	DNSForestName   string
 
 	// ServerGUID identifies the server in NEGOTIATE. Zero generates a random one.
 	ServerGUID [16]byte
@@ -48,6 +51,7 @@ type Config struct {
 
 	// AllowGuest admits an identity that cannot be verified as a guest, and
 	// AllowAnonymous a null session. Neither has a key, so neither can sign.
+	// Disk shares require an explicit AccessPolicy to admit these sessions.
 	AllowGuest     bool
 	AllowAnonymous bool
 
@@ -57,6 +61,18 @@ type Config struct {
 	// RequireEncryption encrypts every SMB 3.x session and refuses clients that
 	// cannot encrypt.
 	RequireEncryption bool
+
+	// EnableDirectoryLeasing permits SMB 3.x directory read caching on
+	// MemoryFileSystem shares, whose mutations can break leases synchronously.
+	EnableDirectoryLeasing bool
+
+	// NetworkInterfaces describes the local listener addresses returned by
+	// the signed SMB 3.x network interface query. An empty list disables it.
+	NetworkInterfaces []NetworkInterface
+
+	// EnableMultiChannel accepts alternate SMB 3.x connections for an
+	// authenticated session. NetworkInterfaces must describe its endpoints.
+	EnableMultiChannel bool
 
 	// MaxReadSize and MaxWriteSize bound a single READ or WRITE. Zero selects
 	// DefaultMaxIOSize.
@@ -71,6 +87,10 @@ type Config struct {
 	MaxTreesPerSession       int
 	MaxOpensPerConnection    int
 	MaxNotifiesPerConnection int
+
+	// MaxLocksPerConnection bounds the held and waiting byte-range locks on a
+	// connection. Zero uses the same default as the SMB1 server.
+	MaxLocksPerConnection int
 
 	// MaxConnections bounds the connections served at once; one arriving at the
 	// limit is closed. Zero applies the default and a negative value means
@@ -109,6 +129,24 @@ const (
 	DefaultIdleTimeout              = 15 * time.Minute
 )
 
+// ShareIdentity is the session identity presented to a disk-share access policy.
+// Domain and Username are empty for guest and anonymous sessions.
+type ShareIdentity struct {
+	Domain      string
+	Username    string
+	IsGuest     bool
+	IsAnonymous bool
+}
+
+// ShareAccess is the access a policy grants to a session on a disk share.
+type ShareAccess uint8
+
+const (
+	ShareAccessDenied ShareAccess = iota
+	ShareAccessReadOnly
+	ShareAccessReadWrite
+)
+
 // Share is a disk share. Its FileSystem comes from the SMB1 server package,
 // whose backends both servers share.
 type Share struct {
@@ -120,22 +158,50 @@ type Share struct {
 
 	// ReadOnly refuses every modifying operation.
 	ReadOnly bool
+
+	// AccessPolicy runs when a session connects to this share. A nil policy
+	// admits authenticated sessions and denies guest and anonymous sessions.
+	// ReadOnly and backend restrictions also apply to any granted access.
+	// It may be invoked concurrently for separate connections.
+	AccessPolicy func(ShareIdentity) ShareAccess
+
+	// A rename and the movement of path-keyed opens are one step relative to
+	// CREATE, including on backends without stable file IDs.
+	pathMutex sync.RWMutex
+}
+
+type registeredShare struct {
+	*Share
+	pathScope  *Share
+	nativeRoot smb1.DirectoryRootPathProvider
 }
 
 // Server is an SMB 2/3 server.
 type Server struct {
-	config     Config
-	oplocks    *oplockTable
-	shareModes *shareModes
-	openFiles  *openRegistry
+	config               Config
+	oplocks              *oplockTable
+	shareModes           *shareModes
+	byteLocks            *byteRangeLocks
+	openFiles            *openRegistry
+	networkInterfaceInfo []byte
+	// Disk shares can expose the same backing paths. Serialize renames with
+	// delete-on-close across the server, including during the backend Close.
+	renameDeleteMutex sync.Mutex
+	// Native keys are absolute. Keep their lock stable when a later export
+	// overlaps two previously independent roots.
+	nativePaths Share
 
-	mutex     sync.RWMutex
-	handlers  []Handler
-	shares    map[string]*Share
-	pipes     smb1.PipeHandler
-	listeners []transport.Listener
-	conns     map[*Connection]struct{}
-	closed    bool
+	mutex                 sync.RWMutex
+	handlers              []Handler
+	shares                map[string]*registeredShare
+	pipes                 smb1.PipeHandler
+	listeners             []transport.Listener
+	conns                 map[*Connection]struct{}
+	closed                bool
+	directoryInvalidators map[*smb1.MemoryFileSystem]func()
+	directoryLeaseScope   smb1.DirectoryLeaseScope
+	multichannelSessions  map[uint64]*Session
+	channelBudgetMutex    sync.Mutex
 
 	// slots holds one token per connection served when MaxConnections is positive.
 	slots chan struct{}
@@ -190,6 +256,9 @@ func NewServer(config Config) (*Server, error) {
 	if config.MaxNotifiesPerConnection == 0 {
 		config.MaxNotifiesPerConnection = DefaultMaxNotifiesPerConnection
 	}
+	if config.MaxLocksPerConnection <= 0 {
+		config.MaxLocksPerConnection = smb1.DefaultMaxLocksPerConnection
+	}
 	if config.MaxReadSize == 0 {
 		config.MaxReadSize = DefaultMaxIOSize
 	}
@@ -206,13 +275,23 @@ func NewServer(config Config) (*Server, error) {
 		copy(config.ServerGUID[:], g.ToBytes())
 	}
 
+	interfaceInfo, err := encodeNetworkInterfaces(config.NetworkInterfaces)
+	if err != nil {
+		return nil, err
+	}
+	if config.EnableMultiChannel && len(interfaceInfo) == 0 {
+		return nil, fmt.Errorf("SMB multichannel requires network interfaces")
+	}
 	s := &Server{
-		config:     config,
-		oplocks:    newOplockTable(),
-		shareModes: newShareModes(),
-		openFiles:  newOpenRegistry(),
-		shares:     make(map[string]*Share),
-		conns:      make(map[*Connection]struct{}),
+		config:               config,
+		networkInterfaceInfo: interfaceInfo,
+		oplocks:              newOplockTable(),
+		shareModes:           newShareModes(),
+		byteLocks:            newByteRangeLocks(),
+		openFiles:            newOpenRegistry(),
+		shares:               make(map[string]*registeredShare),
+		conns:                make(map[*Connection]struct{}),
+		multichannelSessions: make(map[uint64]*Session),
 	}
 	if config.MaxConnections > 0 {
 		s.slots = make(chan struct{}, config.MaxConnections)
@@ -258,15 +337,50 @@ func (s *Server) AddShare(share *Share) error {
 	if _, taken := s.shares[key]; taken {
 		return fmt.Errorf("a share named %q is already registered", share.Name)
 	}
-	s.shares[key] = share
+	registered := &registeredShare{Share: share, pathScope: share}
+	// Each export of the same backend uses the first export's namespace lock.
+	// Struct-valued backends can contain uncomparable fields, so check the
+	// concrete values before comparing them.
+	if reflect.ValueOf(share.FS).Comparable() {
+		for _, other := range s.shares {
+			if reflect.ValueOf(other.FS).Comparable() && other.FS == share.FS {
+				registered.pathScope, registered.nativeRoot = other.pathScope, other.nativeRoot
+				s.shares[key] = registered
+				return nil
+			}
+		}
+	}
+	if native, ok := share.FS.(smb1.DirectoryRootPathProvider); ok {
+		if root, err := native.DirectoryRootPath(); err == nil && filepath.IsAbs(root) {
+			registered.pathScope, registered.nativeRoot = &s.nativePaths, native
+		}
+	}
+	if memory, ok := share.FS.(*smb1.MemoryFileSystem); ok && s.config.EnableDirectoryLeasing && !s.closed {
+		if s.directoryInvalidators == nil {
+			s.directoryInvalidators = make(map[*smb1.MemoryFileSystem]func())
+		}
+		s.directoryInvalidators[memory] = memory.RegisterDirectoryInvalidation(func(fileID uint64, owner smb1.DirectoryLeaseOwner) {
+			if owner.Scope != &s.directoryLeaseScope {
+				owner = smb1.DirectoryLeaseOwner{}
+			}
+			s.oplocks.breakDirectory(directoryLeaseFile{store: memory, id: fileID}, owner)
+		})
+	}
+	s.shares[key] = registered
 	return nil
 }
 
 // share returns the share registered under name, or nil.
-func (s *Server) share(name string) *Share {
+func (s *Server) share(name string) *registeredShare {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
 	return s.shares[strings.ToUpper(name)]
+}
+
+func (s *Server) hasDirectoryLeasing() bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	return len(s.directoryInvalidators) != 0
 }
 
 // ListenAndServe serves Direct TCP on addr (port 445 when omitted).
@@ -364,6 +478,8 @@ func (s *Server) Close() error {
 	s.closed = true
 	listeners := s.listeners
 	s.listeners = nil
+	directoryInvalidators := s.directoryInvalidators
+	s.directoryInvalidators = nil
 	for conn := range s.conns {
 		conn.transport.Close()
 	}
@@ -376,6 +492,9 @@ func (s *Server) Close() error {
 		}
 	}
 	s.wg.Wait()
+	for _, stop := range directoryInvalidators {
+		stop()
+	}
 	return firstErr
 }
 

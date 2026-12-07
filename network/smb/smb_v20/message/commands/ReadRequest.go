@@ -58,7 +58,7 @@ type ReadRequest struct {
 // NewReadRequest creates a new SMB2 READ Request.
 func NewReadRequest() *ReadRequest {
 	c := &ReadRequest{
-		Padding:         types.UCHAR(header.SMB2_HEADER_SIZE + readResponseFixedSize),
+		Padding:         types.UCHAR(header.SMB2_HEADER_SIZE + ReadResponseFixedSize),
 		ReadChannelInfo: []byte{},
 	}
 	c.SetCommandCode(codes.SMB2_READ)

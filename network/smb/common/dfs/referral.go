@@ -1,4 +1,4 @@
-package server
+package dfs
 
 import (
 	"encoding/binary"
@@ -10,10 +10,9 @@ import (
 
 const dfsReferralSiteNameFlag uint16 = 0x0001
 
-// dfsReferralStatus processes a referral request for this server's empty DFS
-// namespace list. A well-formed stand-alone root or link is therefore absent;
-// domain and DC discovery requests are invalid because this server is not a DC.
-func (c *Connection) dfsReferralStatus(input []byte, extended bool) nt_status.NT_STATUS {
+// EmptyNamespaceStatus validates a referral request for a non-DC server with
+// an empty DFS namespace list and returns the status for that request.
+func EmptyNamespaceStatus(input []byte, extended bool, domainName, dnsDomainName string) nt_status.NT_STATUS {
 	path, ok := parseDFSReferralRequest(input, extended)
 	if !ok {
 		return nt_status.NT_STATUS_INVALID_PARAMETER
@@ -51,8 +50,7 @@ func (c *Connection) dfsReferralStatus(input []byte, extended bool) nt_status.NT
 
 	// An absent domain-based namespace is unavailable; an absent stand-alone
 	// namespace is not found (MS-DFSC 3.2.5.5).
-	config := c.server.config
-	if strings.EqualFold(components[0], config.DomainName) || strings.EqualFold(components[0], config.DNSDomainName) {
+	if strings.EqualFold(components[0], domainName) || strings.EqualFold(components[0], dnsDomainName) {
 		return nt_status.NT_STATUS_DFS_UNAVAILABLE
 	}
 	return nt_status.NT_STATUS_NOT_FOUND

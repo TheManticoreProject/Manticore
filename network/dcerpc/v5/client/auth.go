@@ -17,9 +17,8 @@ import (
 
 // rpcNTLMNegotiateFlags are the flags proposed in the NTLM NEGOTIATE message for an
 // authenticated bind. They request extended session security (NTLMv2) with signing and
-// sealing at 128/56-bit strength, matching what the AUTHENTICATE message commits to.
-// Key exchange is deliberately not negotiated, so the exported session key equals the
-// NTLMv2 session base key and the signature checksum is not re-encrypted.
+// sealing at 128/56-bit strength. Binds that protect calls also request explicit
+// key exchange when building the NEGOTIATE token.
 const rpcNTLMNegotiateFlags = flags.NTLMSSP_NEGOTIATE_UNICODE |
 	flags.NTLMSSP_REQUEST_TARGET |
 	flags.NTLMSSP_NEGOTIATE_SIGN |
@@ -141,7 +140,12 @@ func (c *Client) negotiateToken() ([]byte, error) {
 	if c.authType != pdu.AuthTypeNTLMSSP {
 		return c.bindToken, nil
 	}
-	neg, err := negotiate.CreateNegotiateMessage("", c.workstation, rpcNTLMNegotiateFlags, nil)
+	negFlags := flags.NegotiateFlags(rpcNTLMNegotiateFlags)
+	if c.authLevel >= pdu.AuthLevelPkt {
+		// MS-NLMP 2.2.2.5 recommends explicit key exchange for message protection.
+		negFlags |= flags.NTLMSSP_NEGOTIATE_KEY_EXCH
+	}
+	neg, err := negotiate.CreateNegotiateMessage("", c.workstation, negFlags, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -236,6 +240,10 @@ func (c *Client) completeAuth(bindAckFrag []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("build authenticate: %w", err)
 	}
+	// The RPC NEGOTIATE does not request VERSION. Keep the Version slot
+	// zero-filled before the MIC as required by Windows RPC peers.
+	auth.NegotiateFlags &^= flags.NTLMSSP_NEGOTIATE_VERSION
+	auth.IncludeZeroVersion = true
 	// When the CHALLENGE carried an MsvAvTimestamp, the AUTHENTICATE announces a MIC
 	// in its MsvAvFlags and MUST carry one over NEGOTIATE||CHALLENGE||AUTHENTICATE
 	// (MS-NLMP 3.1.5.1.2); a zeroed MIC is rejected by the server.

@@ -155,6 +155,8 @@ func SuffixLabel(suffix byte, group bool) string {
 	}
 }
 
+const nodeStatusWildcardName = "*\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+
 // encodedWildcardName returns the first-level encoding of the reserved "*"
 // wildcard name used by a NODE STATUS REQUEST (RFC 1002 4.2.17): the single
 // byte '*' (0x2A) followed by fifteen NUL bytes. Unlike an ordinary name this
@@ -163,13 +165,10 @@ func SuffixLabel(suffix byte, group bool) string {
 // '*'); the half-byte encoding is therefore applied directly here, mirroring
 // that codec.
 func encodedWildcardName() string {
-	raw := make([]byte, NetBIOSNameLength)
-	raw[0] = '*' // the remaining 15 bytes stay 0x00
-
 	encoded := make([]byte, EncodedNameLength)
-	for i := 0; i < NetBIOSNameLength; i++ {
-		encoded[i*2] = ((raw[i] >> 4) & 0x0F) + ASCII_A
-		encoded[i*2+1] = (raw[i] & 0x0F) + ASCII_A
+	for i := range len(nodeStatusWildcardName) {
+		encoded[i*2] = ((nodeStatusWildcardName[i] >> 4) & 0x0F) + ASCII_A
+		encoded[i*2+1] = (nodeStatusWildcardName[i] & 0x0F) + ASCII_A
 	}
 	return string(encoded)
 }

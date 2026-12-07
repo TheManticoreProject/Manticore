@@ -58,6 +58,7 @@ func (ldapSession *Session) Query(searchBase string, query string, attributes []
 // Returns:
 // - A slice of pointers to ldap.Entry objects representing the search results.
 func (ldapSession *Session) QueryWithControls(searchBase string, query string, attributes []string, scope int, controls []ldap.Control) ([]*ldap.Entry, error) {
+	connection := ldapSession.connection
 	// Parsing parameters
 	if len(searchBase) == 0 {
 		searchBase = "defaultNamingContext"
@@ -65,19 +66,12 @@ func (ldapSession *Session) QueryWithControls(searchBase string, query string, a
 	// Resolve the special naming-context placeholders against the RootDSE.
 	// The RootDSE is only fetched when one of these placeholders is supplied,
 	// so a query against a concrete DN does not incur an extra round-trip.
-	switch strings.ToLower(searchBase) {
+	switch namingContext := strings.ToLower(searchBase); namingContext {
 	case "defaultnamingcontext", "configurationnamingcontext", "schemanamingcontext":
-		rootDSE, err := ldapSession.GetRootDSE()
+		var err error
+		searchBase, err = ldapSession.resolveNamingContext(connection, namingContext)
 		if err != nil {
-			return nil, fmt.Errorf("error fetching RootDSE: %w", err)
-		}
-		switch strings.ToLower(searchBase) {
-		case "defaultnamingcontext":
-			searchBase = rootDSE.GetAttributeValue("defaultNamingContext")
-		case "configurationnamingcontext":
-			searchBase = rootDSE.GetAttributeValue("configurationNamingContext")
-		case "schemanamingcontext":
-			searchBase = fmt.Sprintf("CN=Schema,%s", rootDSE.GetAttributeValue("configurationNamingContext"))
+			return nil, err
 		}
 	}
 
@@ -114,15 +108,58 @@ func (ldapSession *Session) QueryWithControls(searchBase string, query string, a
 	var searchResult *ldap.SearchResult
 	var err error
 	if scope == ldap.ScopeBaseObject {
-		searchResult, err = ldapSession.connection.Search(searchRequest)
+		searchResult, err = connection.Search(searchRequest)
 	} else {
-		searchResult, err = ldapSession.connection.SearchWithPaging(searchRequest, ldapSession.GetPageSize())
+		searchResult, err = connection.SearchWithPaging(searchRequest, ldapSession.GetPageSize())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("error searching LDAP: %w", err)
 	}
 
 	return searchResult.Entries, nil
+}
+
+type namingContextCache struct {
+	connection *ldap.Conn
+	dns        map[string]string
+}
+
+func (c namingContextCache) dn(name string) string {
+	dn := c.dns[name]
+	if dn == "" && name == "schemanamingcontext" {
+		if config := c.dns["configurationnamingcontext"]; config != "" {
+			return "CN=Schema," + config
+		}
+	}
+	return dn
+}
+
+func (s *Session) resolveNamingContext(connection *ldap.Conn, name string) (string, error) {
+	s.namingContextsMu.Lock()
+	defer s.namingContextsMu.Unlock()
+	if s.namingContexts.connection != connection {
+		s.namingContexts = namingContextCache{connection: connection, dns: make(map[string]string, 3)}
+	}
+	if dn := s.namingContexts.dn(name); dn != "" {
+		return dn, nil
+	}
+
+	attrs := []string{"defaultNamingContext", "configurationNamingContext", "schemaNamingContext"}
+	rootDSE, err := readRootDSE(connection, attrs, 0)
+	if err != nil {
+		return "", fmt.Errorf("error fetching RootDSE: %w", err)
+	}
+	// A partial RootDSE may omit an attribute that becomes available later.
+	// Retain the names that are present and retry an unresolved alias on use.
+	for _, attr := range attrs {
+		if dn := rootDSE.GetEqualFoldAttributeValue(attr); dn != "" {
+			s.namingContexts.dns[strings.ToLower(attr)] = dn
+		}
+	}
+	if dn := s.namingContexts.dn(name); dn != "" {
+		return dn, nil
+	}
+	return "", fmt.Errorf("RootDSE returned no DN for %s", name)
 }
 
 // QueryBaseObject performs an LDAP query with a scope of Base Object.

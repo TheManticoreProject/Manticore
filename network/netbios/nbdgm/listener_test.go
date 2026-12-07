@@ -29,7 +29,6 @@ func TestSenderListenerRoundTrip(t *testing.T) {
 	s := &Sender{
 		SourceName: Name{Name: "SENDER", Suffix: 0x00},
 		SourceIP:   net.IPv4(127, 0, 0, 1),
-		SourcePort: 138,
 		NodeType:   NodeTypeB,
 	}
 	payload := []byte("the quick brown fox")
@@ -75,7 +74,6 @@ func TestSenderListenerFragmentedRoundTrip(t *testing.T) {
 	s := &Sender{
 		SourceName:      Name{Name: "SENDER", Suffix: 0x00},
 		SourceIP:        net.IPv4(127, 0, 0, 1),
-		SourcePort:      138,
 		NodeType:        NodeTypeM,
 		MaxFragmentSize: 200, // force several fragments
 	}

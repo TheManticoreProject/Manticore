@@ -58,7 +58,8 @@ func TestResolveLongValueHostileOffset(t *testing.T) {
 	for _, off := range []uint32{0x00001000, 0x7FFFFF00, 0x80000000, 0xFFFFFF00} {
 		key := []byte{0, 0, 0, 1, 0, 0, 0, 0}
 		binary.BigEndian.PutUint32(key[4:], off)
-		tb := &Table{lvLoaded: true, lvLeaves: []lvEntry{{key: key, data: []byte{1, 2, 3}}}}
+		root := lvEntry{key: key[:4], data: append(u32le(1), u32le(off+3)...)}
+		tb := &Table{lvLoaded: true, lvLeaves: []lvEntry{root, {key: key, data: []byte{1, 2, 3}}}}
 		var err error
 		n := allocatedBy(func() { _, err = tb.resolveLongValue(lid) })
 		if err == nil {
@@ -66,6 +67,19 @@ func TestResolveLongValueHostileOffset(t *testing.T) {
 		}
 		if n > maxHostileAlloc {
 			t.Errorf("resolveLongValue with segment offset 0x%X allocated %d bytes", off, n)
+		}
+	}
+}
+
+func TestResolveLongValueRejectsShortOrOverlappingChunks(t *testing.T) {
+	lid := []byte{1, 0, 0, 0}
+	root := lvEntry{key: []byte{0, 0, 0, 1}, data: append(u32le(1), u32le(4)...)}
+	first := lvEntry{key: []byte{0, 0, 0, 1, 0, 0, 0, 0}, data: []byte{1, 2}}
+	overlap := lvEntry{key: []byte{0, 0, 0, 1, 0, 0, 0, 1}, data: []byte{3, 4}}
+	for _, leaves := range [][]lvEntry{{root, first}, {root, first, overlap}} {
+		tb := &Table{lvLoaded: true, lvLeaves: leaves}
+		if got, err := tb.resolveLongValue(lid); err == nil {
+			t.Errorf("resolveLongValue accepted inconsistent chunks: %x", got)
 		}
 	}
 }

@@ -21,13 +21,15 @@ import (
 type Config struct {
 	// ServerName and DomainName are the NetBIOS names advertised during
 	// authentication, and DNSComputerName and DNSDomainName their fully
-	// qualified forms. They reach the client in the CHALLENGE TargetInfo, where a
+	// qualified forms. DNSForestName is the FQDN of the forest, when known.
+	// These reach the client in the CHALLENGE TargetInfo, where a
 	// client folds them into its response, so they are part of what it commits
 	// to. Empty names are omitted rather than advertised as empty.
 	ServerName      string
 	DomainName      string
 	DNSComputerName string
 	DNSDomainName   string
+	DNSForestName   string
 
 	// NativeOS and NativeLanMan are the informational strings returned in the
 	// session-setup response. They MUST NOT be empty: strict clients reject a

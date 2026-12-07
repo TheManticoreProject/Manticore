@@ -25,6 +25,9 @@ import (
 // exist and to open one; everything the client does afterwards happens on the
 // PipeSession the open returns.
 //
+// An IPC$ handler can also implement SupportsRemoteRPCAPIs() bool to report
+// whether it serves DCE/RPC APIs for negotiation of CAP_RPC_REMOTE_APIS.
+//
 // A handler is called on the goroutine serving the connection, so an
 // implementation that blocks holds that client up. One handler serves every
 // connection to its share, so OpenPipe may be called concurrently.
@@ -39,6 +42,44 @@ type PipeHandler interface {
 	OpenPipe(name string) (PipeSession, error)
 }
 
+// PeerPipeHandler optionally accepts the identity used to compare clients
+// across pipe opens. An empty peer means SMB could not identify the client.
+type PeerPipeHandler interface {
+	PipeHandler
+	OpenPipeForPeer(name, peer string) (PipeSession, error)
+}
+
+// PipeIdentity is the account verified by SMB session setup.
+type PipeIdentity struct {
+	Domain   string
+	Username string
+}
+
+// AuthenticatedPipeHandler receives the verified account on authenticated
+// pipe opens. Guest and anonymous opens use the ordinary peer method.
+type AuthenticatedPipeHandler interface {
+	PeerPipeHandler
+	OpenPipeForIdentity(name, peer string, identity PipeIdentity) (PipeSession, error)
+}
+
+func (c *Connection) openPipeSession(tree *Tree, name string) (PipeSession, error) {
+	pipes := tree.Share.Pipes
+	if handler, ok := pipes.(PeerPipeHandler); ok {
+		var peer string
+		if session := c.sessions[tree.SessionUID]; session != nil {
+			// Named-pipe RPC groups can be shared by opens in this SMB session.
+			peer = fmt.Sprintf("smb1:%p", session)
+			// Only an authenticated session owns a key. The account strings on a
+			// guest session are unverified claims.
+			if authenticated, ok := handler.(AuthenticatedPipeHandler); ok && session.CanSign() {
+				return authenticated.OpenPipeForIdentity(name, peer, PipeIdentity{Domain: session.Domain, Username: session.Username})
+			}
+		}
+		return handler.OpenPipeForPeer(name, peer)
+	}
+	return pipes.OpenPipe(name)
+}
+
 // PipeSession is one open of a named pipe: the handle side of a PipeHandler.
 //
 // It exists so that a handler can hold state belonging to one client's open of a
@@ -49,6 +90,9 @@ type PipeHandler interface {
 //
 // A session belongs to one open on one connection, and the server never uses one
 // from two goroutines at once.
+//
+// A session may implement MaximalAccess() uint32 to report the access its
+// backend allows for the SMB2 CREATE maximal-access query.
 type PipeSession interface {
 	// Transact writes a message to the pipe and returns the answer.
 	//
@@ -222,7 +266,7 @@ func (c *Connection) runTransaction(w ResponseWriter, req *message.Message, reas
 		// session is released at once: the wait asks whether an instance can be
 		// had, not for one to keep.
 		name := pipeNameOf(reassembly.name)
-		session, err := tree.Share.Pipes.OpenPipe(name)
+		session, err := c.openPipeSession(tree, name)
 		if err != nil {
 			return nt_status.NT_STATUS_OBJECT_NAME_NOT_FOUND
 		}
@@ -481,7 +525,7 @@ func (c *Connection) transactNamedPipe(
 	// request, which is the honest outcome rather than a silent misdispatch.
 	session := open.pipeSession()
 	if session == nil {
-		transient, err := tree.Share.Pipes.OpenPipe(name)
+		transient, err := c.openPipeSession(tree, name)
 		if err != nil {
 			logger.Debugf("SMB1 server: %s transacted pipe %q without a FID and it would not open: %v",
 				c.Remote, name, err)
@@ -687,7 +731,7 @@ func (c *Connection) sendTransactionResponse(
 // identifies the pipe a transaction acts on by the FID in the request's setup
 // words, so a client has to open the pipe before it can transact on it. This is
 // the first half of every MS-RPC conversation over SMB1.
-func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string) nt_status.NT_STATUS {
+func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string, extended bool) nt_status.NT_STATUS {
 	if tree.Share.Pipes == nil {
 		logger.Debugf("SMB1 server: %s asked to open a pipe on share %q, which serves none",
 			c.Remote, tree.Share.Name)
@@ -699,7 +743,7 @@ func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string) nt
 		return nt_status.NT_STATUS_OBJECT_NAME_INVALID
 	}
 
-	session, err := tree.Share.Pipes.OpenPipe(name)
+	session, err := c.openPipeSession(tree, name)
 	if err != nil {
 		logger.Debugf("SMB1 server: %s could not open pipe %q: %v", c.Remote, name, err)
 		return statusForPipeError(err)
@@ -745,6 +789,14 @@ func (c *Connection) openPipe(w ResponseWriter, tree *Tree, requested string) nt
 		Flags:  uint8(pipeStateMessageMode >> 8),
 	}
 	response.ExtFileAttributes = types.SMB_EXT_FILE_ATTR(fileflags.FILE_ATTRIBUTE_NORMAL)
+	if extended {
+		// Pipe opens can read, write, and query attributes. They do not have
+		// disk-specific rights such as execute or delete.
+		const pipeMaximalAccess = 0x0012019b
+		response.Extended = true
+		response.MaximalAccessRights = pipeMaximalAccess
+		response.GuestMaximalAccessRights = c.guestMaximalAccess(response.MaximalAccessRights)
+	}
 
 	if err := w.WriteResponse(response); err != nil {
 		logger.Debugf("SMB1 server: failed to answer the pipe open for %s: %v", c.Remote, err)

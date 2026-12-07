@@ -20,6 +20,13 @@ import (
 // volume reports (0x6) was a fingerprint.
 const nativeFileSystemName = "exFAT"
 
+const (
+	treeConnectExtendedResponse = 0x0008 // MS-SMB 2.2.4.7.1
+	treeConnectSearchBits       = 0x0001 // MS-CIFS 3.3.5.45
+	treeConnectAllAccess        = 0x001f01ff
+	treeConnectReadAccess       = 0x001200a9
+)
+
 // handleTreeConnectAndx answers SMB_COM_TREE_CONNECT_ANDX: it connects a tree to
 // a named share and returns the identifier the client uses to act on it.
 //
@@ -53,10 +60,19 @@ func handleTreeConnectAndx(conn *Connection, w ResponseWriter, req *message.Mess
 	tid := tree.TID
 
 	response := commands.NewTreeConnectAndxResponse()
+	if request.Flags&treeConnectExtendedResponse != 0 {
+		response.Extended = true
+		response.MaximalShareAccessRights = treeConnectAllAccess
+		if share.isReadOnly() {
+			response.MaximalShareAccessRights = treeConnectReadAccess
+		}
+		response.GuestMaximalShareAccessRights = conn.guestMaximalAccess(response.MaximalShareAccessRights)
+	}
 	// The Service string is OEM even when the connection negotiated Unicode,
 	// which the response structure's own documentation notes.
 	response.Service = []types.UCHAR(string(share.Type))
 	if share.Type == ShareTypeDisk {
+		response.OptionalSupport |= treeConnectSearchBits
 		response.NativeFileSystem = encodeNativeString(nativeFileSystemName, unicode)
 	} else {
 		// A resource with no file system behind it reports the empty string.
@@ -68,6 +84,15 @@ func handleTreeConnectAndx(conn *Connection, w ResponseWriter, req *message.Mess
 		logger.Debugf("SMB1 server: failed to answer the tree connect for %s: %v", conn.Remote, err)
 	}
 	return nt_status.NT_STATUS_SUCCESS
+}
+
+// Once admitted, a guest uses the same share and object access rules. A
+// mandatory signature precludes guest logon.
+func (c *Connection) guestMaximalAccess(maximal types.ULONG) types.ULONG {
+	if c.Server.config.AllowGuest && c.Server.config.SigningPolicy != SigningRequired {
+		return maximal
+	}
+	return 0
 }
 
 // connectTree resolves a UNC path to a registered share and allocates a tree on

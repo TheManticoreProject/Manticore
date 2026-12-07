@@ -3,8 +3,13 @@ package server
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/TheManticoreProject/Manticore/network/smb/smb_v10/informationlevels"
+	"github.com/TheManticoreProject/Manticore/windows/errors/nt_status"
+	"github.com/TheManticoreProject/Manticore/windows/filesystem/infoclass"
 )
 
 // ShareType is the Service string a tree connect reports, describing what kind of
@@ -69,6 +74,15 @@ type Share struct {
 	opens *openRegistry
 }
 
+// isReadOnly includes a backend's independent write policy when it exposes one.
+func (s *Share) isReadOnly() bool {
+	if s.ReadOnly {
+		return true
+	}
+	backend, ok := s.FS.(interface{ IsReadOnly() bool })
+	return ok && backend.IsReadOnly()
+}
+
 // OpenFlags describe what an open is for. They are the subset of the client's
 // requested access and options that a backend needs in order to open the file:
 // share modes and the finer access bits are enforced above the backend.
@@ -99,6 +113,15 @@ type FileAttr struct {
 	// IsDir reports whether the entry is a directory.
 	IsDir bool
 
+	// FileID identifies the entry within its volume. Zero means the backend
+	// does not support file IDs. All bits set means an ID was unavailable for
+	// this entry.
+	FileID uint64
+
+	// VolumeID identifies the storage volume containing this entry. Zero
+	// means the backend does not have a volume identifier.
+	VolumeID uint64
+
 	// Size is the length in bytes, and AllocationSize the space reserved for it.
 	// A backend that does not distinguish the two reports the same value twice.
 	Size           int64
@@ -120,6 +143,16 @@ type FileAttr struct {
 	Accessed time.Time
 	Modified time.Time
 	Changed  time.Time
+}
+
+// ForDirectoryListing returns metadata for the entry's default data stream.
+// The storage used for a directory's index is visible through handle queries.
+func (attr FileAttr) ForDirectoryListing() FileAttr {
+	if attr.IsDir {
+		attr.Size = 0
+		attr.AllocationSize = 0
+	}
+	return attr
 }
 
 // AttrMask selects which fields of a FileAttr a SetAttr call applies, so that
@@ -190,6 +223,75 @@ type File interface {
 
 	// Close releases the handle.
 	Close() error
+}
+
+// FileIDInformationProvider is an optional filesystem capability for SMB2
+// FileIdInformation. It returns the native volume serial number and 128-bit
+// file ID for an open. path is the current share-relative name for directory
+// opens whose backend handle does not retain an OS file descriptor.
+// Return errors.ErrUnsupported if the filesystem has no 128-bit file IDs.
+// If no unique ID can be established for an entry, return the all-ones ID
+// with no error. Other errors follow the usual FileSystem contract.
+type FileIDInformationProvider interface {
+	FileIDInformation(path string, file File) (volumeID uint64, fileID [16]byte, err error)
+}
+
+// FileCompressionInformationProvider reports actual compression metadata for
+// an open. The record has the same wire layout in MS-CIFS and MS-FSCC.
+// Return errors.ErrUnsupported when the backend cannot supply the metadata.
+type FileCompressionInformationProvider interface {
+	FileCompressionInformation(path string, file File) (informationlevels.SMB_QUERY_FILE_COMRESSION_INFO, error)
+}
+
+// NormalizedNameProvider returns the open's canonical name relative to the
+// share root, using forward slashes and the backing store's exact casing.
+// The share root is the empty name. A backend can return errors.ErrUnsupported
+// if it cannot determine a canonical name.
+type NormalizedNameProvider interface {
+	NormalizedName(path string, file File) (string, error)
+}
+
+// DirectoryEntryProvider describes the named entry without following a final
+// symlink. The snapshot can be compared later with os.SameFile.
+type DirectoryEntryProvider interface {
+	Lstat(path string) (os.FileInfo, error)
+}
+
+// DirectoryEntryPathProvider resolves alternate names of a parent directory
+// while leaving the terminal entry name intact.
+type DirectoryEntryPathProvider interface {
+	DirectoryEntryPath(path string) (string, error)
+}
+
+// DirectoryRootPathProvider returns the current absolute host name of the
+// held share root for comparisons between exports.
+type DirectoryRootPathProvider interface {
+	DirectoryRootPath() (string, error)
+}
+
+// DirectoryEmptyProvider checks for physical children, including names omitted
+// from a client's directory listing.
+type DirectoryEmptyProvider interface {
+	DirectoryEmpty(path string) (bool, error)
+}
+
+// VolumeMetadataProvider queries FileFsControlInformation or
+// FileFsObjectIdInformation for the volume containing the open. The
+// result is a fixed-size MS-FSCC record, or the backing store's status.
+type VolumeMetadataProvider interface {
+	QueryVolumeMetadata(file File, class infoclass.FsInformationClass) ([]byte, nt_status.NT_STATUS)
+}
+
+// VolumeQuotaProvider queries the volume hosting a held open. The optional SID
+// list is a validated FILE_GET_QUOTA_INFORMATION chain. StartSid is a packed SID
+// and is supplied only without a list. A SID-list lookup must not move the
+// enumeration cursor held by the file. An initial enumeration requests restart.
+// Write complete FILE_QUOTA_INFORMATION records within output and return their
+// byte count, or the backing store's status. Return NOT_SUPPORTED for a volume
+// without quotas. If a record will not fit, return BUFFER_TOO_SMALL without
+// advancing the cursor. The output buffer can be empty.
+type VolumeQuotaProvider interface {
+	QueryVolumeQuota(file File, sidList, startSID []byte, returnSingle, restartScan bool, output []byte) (int, nt_status.NT_STATUS)
 }
 
 // FileSystem is the storage behind a disk share.

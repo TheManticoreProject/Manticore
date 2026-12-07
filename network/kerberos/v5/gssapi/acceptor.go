@@ -140,9 +140,14 @@ type AcceptOptions struct {
 	// MintSubkey makes the acceptor generate its own sub-session key, return it in
 	// the AP-REP (setting the AcceptorSubkey per-message flag), and key per-message
 	// tokens with it. Requires mutual authentication so the initiator learns the
-	// key. When false the authenticator subkey (if any) or the ticket session key
+	// key. Otherwise the authenticator subkey (if any) or the ticket session key
 	// keys the per-message tokens.
 	MintSubkey bool
+	// MintAESSubkey enables the same behavior for AES sessions only.
+	MintAESSubkey bool
+	// AllowDCEStyle lets an RPC caller negotiate the three-leg DCE-style
+	// exchange. Check AwaitingDCEReply and verify the last leg before use.
+	AllowDCEStyle bool
 	// Now overrides the acceptor's notion of the current time (for testing). Zero
 	// uses time.Now().
 	Now time.Time
@@ -311,9 +316,22 @@ func AcceptSecContext(token []byte, opts AcceptOptions) (outputToken []byte, ctx
 	// AP-REP) wins and sets the AcceptorSubkey flag; otherwise the authenticator
 	// subkey (if present) keys per-message tokens without the flag; otherwise the
 	// ticket session key does.
+	dceStyle := opts.AllowDCEStyle && binary.LittleEndian.Uint32(auth.Cksum.Checksum[20:24])&GSSDCEStyleFlag != 0
+	ctx.awaitingDCEReply = dceStyle
+	mutual := dceStyle || mutualRequired(apReq.APOptions)
+	// The server's reply carries a subkey so it cannot be echoed back as
+	// a valid DCE third leg, which must not carry a subkey.
+	mintSubkey := dceStyle || opts.MintSubkey
+	if opts.MintAESSubkey {
+		switch sessionEType {
+		case messages.ETypeAES128CTSHMACSHA196, messages.ETypeAES256CTSHMACSHA196,
+			messages.ETypeAES128CTSHMACSHA256, messages.ETypeAES256CTSHMACSHA384:
+			mintSubkey = true
+		}
+	}
 	var apRepSubkey *messages.EncryptionKey
 	switch {
-	case opts.MintSubkey:
+	case mutual && mintSubkey:
 		keyLen := kerbcrypto.KeyLen(sessionEType)
 		if keyLen <= 0 {
 			return nil, nil, fmt.Errorf("gssapi: cannot mint subkey for etype %d", sessionEType)
@@ -336,7 +354,7 @@ func AcceptSecContext(token []byte, opts AcceptOptions) (outputToken []byte, ctx
 	// acceptor's own per-message send sequence starts from the number it announces
 	// in the AP-REP, mirroring the initiator seeding its send sequence from the
 	// authenticator.
-	if !mutualRequired(apReq.APOptions) {
+	if !mutual {
 		return nil, ctx, nil
 	}
 
@@ -375,6 +393,36 @@ func AcceptSecContext(token []byte, opts AcceptOptions) (outputToken []byte, ctx
 		return nil, nil, err
 	}
 	return outputToken, ctx, nil
+}
+
+// AwaitingDCEReply reports whether the acceptor still needs the initiator's
+// third token before the DCE context can be used.
+func (ctx *SecContext) AwaitingDCEReply() bool { return ctx.awaitingDCEReply }
+
+// AcceptDCEReply verifies the initiator's bare AP-REP in the DCE-style
+// exchange (MS-KILE 3.4.5.1). The encrypted reply must echo the acceptor's
+// sequence number and contain no subkey.
+func (ctx *SecContext) AcceptDCEReply(raw []byte) error {
+	if !ctx.awaitingDCEReply {
+		return fmt.Errorf("gssapi: no DCE AP-REP is pending")
+	}
+	var reply messages.APRep
+	if n, err := reply.Unmarshal(raw); err != nil || n != len(raw) || reply.EncPart.EType != ctx.SessionEType {
+		return fmt.Errorf("gssapi: invalid DCE AP-REP")
+	}
+	plain, err := kerbcrypto.Decrypt(ctx.SessionEType, ctx.SessionKey, kerbcrypto.KeyUsageAPRepEncPart, reply.EncPart.Cipher)
+	if err != nil {
+		return fmt.Errorf("gssapi: decrypt DCE AP-REP: %w", err)
+	}
+	var enc messages.EncAPRepPart
+	if _, err := enc.Unmarshal(plain); err != nil {
+		return fmt.Errorf("gssapi: parse DCE AP-REP enc-part: %w", err)
+	}
+	if enc.SeqNumber != ctx.acceptorSeq || enc.SubKey != nil {
+		return fmt.Errorf("gssapi: DCE AP-REP failed mutual authentication")
+	}
+	ctx.awaitingDCEReply = false
+	return nil
 }
 
 func ticketAddressMatches(addresses []messages.HostAddress, peer net.IP) bool {

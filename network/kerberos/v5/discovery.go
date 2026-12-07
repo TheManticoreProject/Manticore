@@ -94,17 +94,29 @@ func (c *KerberosClient) discoverKDCEndpoints(realm string) ([]kdcEndpoint, erro
 // tests inject records without real DNS.
 func (c *KerberosClient) lookupKerberosSRV(proto, realm string) ([]*net.SRV, error) {
 	resolver := c.resolver
+	queryRealm := realm
 	if resolver == nil {
 		resolver = net.DefaultResolver
+	} else {
+		queryRealm = absoluteDNSName(realm)
 	}
 	baseCtx, timeout := c.contextAndTimeout()
 	ctx, cancel := context.WithTimeout(baseCtx, timeout)
 	defer cancel()
-	_, addrs, err := resolver.LookupSRV(ctx, "kerberos", proto, realm)
+	_, addrs, err := resolver.LookupSRV(ctx, "kerberos", proto, queryRealm)
 	if err != nil {
 		return nil, fmt.Errorf("_kerberos._%s.%s: %w", proto, realm, err)
 	}
 	return addrs, nil
+}
+
+// absoluteDNSName prevents the resolver from retrying a name with local search
+// suffixes when the caller routes queries to a specific DNS server.
+func absoluteDNSName(name string) string {
+	if name != "" && !strings.HasSuffix(name, ".") {
+		return name + "."
+	}
+	return name
 }
 
 // orderSRVEndpoints turns raw SRV records into an ordered, de-duplicated list of

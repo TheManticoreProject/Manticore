@@ -46,12 +46,13 @@ type KerberosClient struct {
 	operationTimeout time.Duration
 
 	// Populated after a successful GetTGT call.
-	tgtTicket    messages.Ticket
-	tgtTicketRaw []byte // raw APPLICATION[1] bytes as received from KDC
-	sessionKey   []byte
-	sessionEType int
-	tgtEnc       messages.EncASRepPart // decrypted AS-REP enc-part: times, flags, sname
-	hasTGT       bool
+	tgtTicket     messages.Ticket
+	tgtTicketRaw  []byte // raw APPLICATION[1] bytes as received from KDC
+	sessionKey    []byte
+	sessionEType  int
+	tgtEnc        messages.EncASRepPart // decrypted AS-REP enc-part: times, flags, sname
+	hasTGT        bool
+	credentialTGT bool // acquired via the standard or FAST credential exchange
 
 	// sendFunc, when non-nil, replaces the network send in sendToRealm so a test
 	// can drive the KDC exchange in-process without a socket. Production code
@@ -82,6 +83,10 @@ type KerberosClient struct {
 	// re-serialize them. It is the source ExportServiceTicketKirbi/CCache read
 	// from — the harvest→save half of pass-the-ticket (see export.go).
 	serviceTickets map[string]cachedServiceTicket
+
+	// sessionTickets contains KDC-issued tickets for this client's credential
+	// sessions, indexed by the exact requested SPN.
+	sessionTickets map[string]sessionTicket
 
 	// realmKDCs maps an (uppercased) realm to the KDC host to contact when the
 	// cross-realm referral chase reaches that realm. Populated via WithRealmKDC.
@@ -153,6 +158,7 @@ type cachedServiceTicket struct {
 // AES first, so the KDC returns an AES session key even when the TGT is RC4
 // (for example one obtained with an NT hash).
 func (c *KerberosClient) PreferRC4ServiceTicket() *KerberosClient {
+	c.clearSessionTickets()
 	c.stETypes = []int{messages.ETypeRC4HMAC}
 	return c
 }
@@ -262,7 +268,9 @@ func (c *KerberosClient) WithAESKeyForEType(hexKey string, etype int) error {
 // and for resolving KDC hostnames to A/AAAA addresses. Passing nil restores the
 // default (net.DefaultResolver). This lets a caller point Kerberos DNS at a
 // specific server (e.g. the domain controller) without altering system-wide
-// resolver configuration. Returns the client to allow fluent chaining.
+// resolver configuration. Names passed to a custom resolver are absolute, so
+// queries use the supplied names without applying the local search list.
+// Returns the client to allow fluent chaining.
 func (c *KerberosClient) WithResolver(r *net.Resolver) *KerberosClient {
 	c.resolver = r
 	return c
@@ -401,6 +409,8 @@ func pacRequestPA() messages.PAData {
 //
 // includePAC controls whether the KDC should include the PAC in the service ticket.
 // Pass false for kerberoasting (produces shorter, hashcat-crackable ciphers).
+// For credential-backed sessions, a successful explicit PAC ticket request also
+// refreshes an existing session-cache entry for the same SPN.
 //
 // Returns the parsed service Ticket, the raw APPLICATION[1] ticket bytes as
 // received from the KDC (suitable for verbatim re-emission in a downstream
@@ -412,6 +422,14 @@ func pacRequestPA() messages.PAData {
 // authenticator or per-message GSS tokens must use this returned etype, not
 // Ticket.EncPart.EType.
 func (c *KerberosClient) GetTGS(spn string, includePAC bool) (messages.Ticket, []byte, []byte, int, error) {
+	var sessionSPN string
+	if _, cached := c.sessionTickets[spn]; includePAC && cached {
+		sessionSPN = spn
+	}
+	return c.getTGS(spn, includePAC, sessionSPN)
+}
+
+func (c *KerberosClient) getTGS(spn string, includePAC bool, sessionSPN string) (messages.Ticket, []byte, []byte, int, error) {
 	// A preloaded (forged silver / captured) service ticket for this SPN is
 	// returned directly, with no TGT and no KDC round-trip.
 	if pt, ok := c.preloadedTGS[normalizeSPN(spn)]; ok {
@@ -428,7 +446,7 @@ func (c *KerberosClient) GetTGS(spn string, includePAC bool) (messages.Ticket, [
 
 	// Request the service ticket, chasing any cross-realm referrals returned by
 	// the KDC (see chaseServiceTicket / referral.go).
-	return c.chaseServiceTicket(sname, includePAC)
+	return c.chaseServiceTicket(sname, includePAC, sessionSPN)
 }
 
 // Destroy zeroes out key material held by the client.
@@ -472,6 +490,8 @@ func (c *KerberosClient) Destroy() {
 		delete(c.serviceTickets, name)
 	}
 	c.serviceTickets = nil
+	c.clearSessionTickets()
+	c.credentialTGT = false
 
 	if c.cred != nil {
 		c.cred.Destroy()
@@ -778,6 +798,8 @@ func (c *KerberosClient) processASRep(resp []byte, etype int, salt string, s2k_p
 		return err
 	}
 
+	c.clearSessionTickets()
+	c.credentialTGT = true
 	c.tgtTicket = as_rep.Ticket
 	c.tgtTicketRaw = as_rep.TicketRaw
 	c.sessionKey = enc_as_rep.Key.KeyValue

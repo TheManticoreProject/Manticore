@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/rand"
+	"encoding/asn1"
 	"encoding/binary"
 	"time"
 
@@ -51,6 +52,8 @@ const defaultMaxRawSize = 65536
 // without being told it can, so advertising it changes nothing about what is
 // answered — but a client that checks first would otherwise take the long way
 // round to information the server already has.
+// CAP_LWIO advertises the I/O control path served by NT_TRANSACT_IOCTL
+// ([MS-SMB] section 2.2.4.5.2.1).
 const serverCapabilities = capabilities.CAP_UNICODE |
 	capabilities.CAP_LARGE_FILES |
 	capabilities.CAP_NT_SMBS |
@@ -61,6 +64,7 @@ const serverCapabilities = capabilities.CAP_UNICODE |
 	capabilities.CAP_LARGE_WRITEX |
 	capabilities.CAP_LEVEL_II_OPLOCKS |
 	capabilities.CAP_INFOLEVEL_PASSTHROUGH |
+	capabilities.CAP_LWIO |
 	capabilities.CAP_EXTENDED_SECURITY
 
 // serverTimeZoneBias returns the SMB_COM_NEGOTIATE ServerTimeZone for the given
@@ -132,6 +136,14 @@ func handleNegotiate(conn *Connection, w ResponseWriter, req *message.Message) n
 	// no raw-mode capability is advertised, so no client issues a raw transfer.
 	response.MaxRawSize = types.ULONG(defaultMaxRawSize)
 	response.Capabilities = serverCapabilities
+	if ipc := conn.Server.Share("IPC$"); ipc != nil && ipc.Type == ShareTypeNamedPipe {
+		// DFS referral requests are served on the IPC$ tree.
+		response.Capabilities |= capabilities.CAP_DFS
+		// Only a pipe handler that serves DCE/RPC can advertise remote APIs.
+		if rpc, ok := ipc.Pipes.(interface{ SupportsRemoteRPCAPIs() bool }); ok && rpc.SupportsRemoteRPCAPIs() {
+			response.Capabilities |= capabilities.CAP_RPC_REMOTE_APIS
+		}
+	}
 
 	sessionKey, err := randomUint32()
 	if err != nil {
@@ -158,7 +170,7 @@ func handleNegotiate(conn *Connection, w ResponseWriter, req *message.Message) n
 		response.ChallengeLength = types.UCHAR(0)
 		response.Challenge = []types.UCHAR{}
 
-		securityBlob, err := spnego.CreateNegTokenInit(nil)
+		securityBlob, err := spnego.CreateNegTokenInit2Hint([]asn1.ObjectIdentifier{spnego.NtlmOID})
 		if err != nil {
 			logger.Errorf("SMB1 server: failed to build the negotiate security blob for %s: %v", conn.Remote, err)
 			return nt_status.NT_STATUS_UNSUCCESSFUL

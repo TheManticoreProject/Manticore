@@ -2,6 +2,7 @@ package spnego
 
 import (
 	"bytes"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/types"
+	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 	"github.com/TheManticoreProject/Manticore/encoding/utf16"
 )
@@ -70,8 +72,8 @@ type AcceptContext struct {
 	// NTLMv2 blob, so they are covered by the response and cannot be changed
 	// after the CHALLENGE is sent.
 	//
-	// Supplying an MsvAvTimestamp here obliges the client to carry a MIC, which
-	// Verify then checks; omit it if the acceptor would rather not require one.
+	// A client should send a MIC when MsvAvTimestamp is present. Verify checks
+	// a MIC that the client includes or announces.
 	TargetInfo []byte
 
 	// ServerChallenge is the 8-byte nonce. The zero value means generate one from
@@ -137,6 +139,14 @@ type AcceptContext struct {
 
 	// Verified records whether Verify has succeeded.
 	Verified bool
+
+	// completionMIC is the acceptor's signature after verifying the initiator's
+	// SPNEGO mechanism-list MIC.
+	completionMIC []byte
+
+	// fallbackMechList is the DER offer when the acceptor selected NTLM after
+	// declining the initiator's first mechanism, before NTLM began.
+	fallbackMechList []byte
 }
 
 // NewAcceptContext creates an acceptor advertising the given identity.
@@ -156,6 +166,21 @@ func NewAcceptContext(targetName string, targetType challenge.TargetType, target
 	}
 }
 
+// NewLocalAcceptContext prepares an acceptor for a locally generated challenge.
+// A configured domain names the target. Otherwise the computer name names it,
+// as in [MS-NLMP] 3.2.5.1.1.
+func NewLocalAcceptContext(names targetinfo.ServerNames) (*AcceptContext, error) {
+	info, err := names.CurrentTargetInfo()
+	if err != nil {
+		return nil, err
+	}
+	if names.NetBIOSDomainName == "" && names.NetBIOSComputerName != "" {
+		return NewAcceptContext(names.NetBIOSComputerName, challenge.TargetTypeServer, info), nil
+	}
+	// With no configured target, hooks can still supply a domain name.
+	return NewAcceptContext(names.NetBIOSDomainName, challenge.TargetTypeDomain, info), nil
+}
+
 // AcceptNegotiateToken consumes the client's NEGOTIATE token and returns the
 // SPNEGO token carrying the CHALLENGE to send back.
 //
@@ -170,12 +195,41 @@ func NewAcceptContext(targetName string, targetType challenge.TargetType, target
 //   - The SPNEGO token carrying the CHALLENGE
 //   - An error if the client's token cannot be answered
 func (ctx *AcceptContext) AcceptNegotiateToken(token []byte) ([]byte, error) {
+	return ctx.acceptNegotiateToken(token, NtlmOID)
+}
+
+// ContinueNegotiateToken answers a NegTokenResp carrying an NTLM NEGOTIATE
+// after the acceptor selected NTLM in an earlier reply. The original offer is
+// used to verify the MIC, and the challenge omits the already reported mechanism.
+func (ctx *AcceptContext) ContinueNegotiateToken(token []byte, originalOffer []asn1.ObjectIdentifier) ([]byte, error) {
+	var blob SecurityBlob
+	if _, err := blob.Unmarshal(token); err != nil {
+		return nil, fmt.Errorf("spnego: expected a negotiation continuation: %w", err)
+	}
+	mechList, err := MarshalMechTypeList(originalOffer)
+	if err != nil {
+		return nil, err
+	}
+	reply, err := ctx.acceptNegotiateToken(token, nil)
+	if err != nil {
+		return nil, err
+	}
+	ctx.fallbackMechList = mechList
+	return reply, nil
+}
+
+func (ctx *AcceptContext) acceptNegotiateToken(token []byte, mechanism asn1.ObjectIdentifier) ([]byte, error) {
 	inner, err := extractNTLMMessage(token)
 	if err != nil {
 		return nil, fmt.Errorf("failed to extract the NTLM NEGOTIATE message: %v", err)
 	}
 	if err := expectMessageType(inner, types.MESSAGE_TYPE_NEGOTIATE); err != nil {
 		return nil, err
+	}
+	// A NegTokenInit carries an optimistic token for the first offered
+	// mechanism. Other selections continue in a later negotiation leg.
+	if init, err := ParseNegTokenInit(token); err == nil && (len(init.MechTypes) == 0 || !init.MechTypes[0].Equal(NtlmOID)) {
+		return nil, errors.New("spnego: optimistic NTLM token without NTLM as the first offered mechanism")
 	}
 
 	negotiateMessage := &negotiate.NegotiateMessage{}
@@ -230,9 +284,9 @@ func (ctx *AcceptContext) AcceptNegotiateToken(token []byte) ([]byte, error) {
 	}
 	ctx.ChallengeMessageBytes = challengeBytes
 
-	// The CHALLENGE is a continuation token: a NegTokenResp naming the mechanism
-	// and reporting that more messages are expected, wrapped in a SecurityBlob.
-	negTokenResp := NewNegTokenResp(NegStateAcceptIncomplete, NtlmOID, challengeBytes)
+	// The CHALLENGE reports that more messages are expected. The mechanism is
+	// included when this is the server's first reply.
+	negTokenResp := NewNegTokenResp(NegStateAcceptIncomplete, mechanism, challengeBytes)
 	marshalledNegTokenResp, err := negTokenResp.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the NegTokenResp: %v", err)
@@ -282,6 +336,9 @@ func (ctx *AcceptContext) AcceptAuthenticateToken(token []byte) error {
 	// Keep the token with its framing intact (SPNEGO MechTypeList + mechListMIC),
 	// so a caller can forward it verbatim.
 	ctx.RawAuthenticateToken = append([]byte(nil), token...)
+	ctx.SessionKey = nil
+	ctx.Verified = false
+	ctx.completionMIC = nil
 
 	return nil
 }
@@ -348,6 +405,12 @@ func (ctx *AcceptContext) Verify() error {
 		}
 	}
 
+	completionMIC, err := ctx.verifyMechListMIC(sessionKey)
+	if err != nil {
+		return err
+	}
+
+	ctx.completionMIC = completionMIC
 	ctx.SessionKey = sessionKey
 	ctx.Verified = true
 
@@ -518,15 +581,15 @@ func expectMessageType(message []byte, want types.MessageType) error {
 // the logon successful. So the final leg carries this rather than nothing.
 //
 // No responseToken accompanies it: NTLM's last message is the client's
-// AUTHENTICATE, so there is nothing left for the server to send. The mechanism is
-// named again so an initiator that tracks which mechanism was settled on can
-// confirm it.
+// AUTHENTICATE. RFC 4178 section 4.2.2 places supportedMech only in the first
+// reply, which carried the NTLM CHALLENGE.
 //
 // Returns:
 //   - The marshalled SecurityBlob
 //   - An error if it cannot be built
 func (ctx *AcceptContext) CompletionToken() ([]byte, error) {
-	negTokenResp := NewNegTokenResp(NegStateAcceptCompleted, NtlmOID, nil)
+	negTokenResp := NewNegTokenResp(NegStateAcceptCompleted, nil, nil)
+	negTokenResp.MechListMIC = ctx.completionMIC
 	marshalledNegTokenResp, err := negTokenResp.Marshal()
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal the completing NegTokenResp: %v", err)

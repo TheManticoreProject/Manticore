@@ -81,7 +81,7 @@ func TestHandleNodeStatusRDATA(t *testing.T) {
 
 	req := &NBNSPacket{
 		Header:    NBNSHeader{Flags: OpNameQuery, Questions: 1},
-		Questions: []NBNSQuestion{{Name: &NetBIOSName{Name: "*"}, Type: QuestionTypeNBSTAT, Class: QuestionClassIn}},
+		Questions: []NBNSQuestion{{Name: &NetBIOSName{Name: nodeStatusWildcardName}, Type: QuestionTypeNBSTAT, Class: QuestionClassIn}},
 	}
 	if !h.isNodeStatusQuery(req) {
 		t.Fatal("isNodeStatusQuery = false for an NBSTAT question")

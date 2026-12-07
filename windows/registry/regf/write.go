@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -79,8 +80,8 @@ func (h *Hive) writeCellContent(offset uint32, data []byte) {
 }
 
 // allocateCell returns the offset of an allocated cell whose content area is at least
-// contentSize bytes. It first-fits an existing free cell (splitting off the remainder when
-// large enough), otherwise appends a new hive bin. The cell's content is zeroed.
+// contentSize bytes. It prefers an existing free cell, then tries adjacent free cells
+// in the same hive bin before appending a new bin. The cell's content is zeroed.
 func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 	if h.data == nil {
 		return 0, fmt.Errorf("regf: hive is closed")
@@ -89,6 +90,8 @@ func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 
 	found := uint32(nullCellOffset)
 	foundSize := 0
+	var runStart uint32
+	runSize := 0
 	h.walkCells(func(off uint32, allocated bool, content []byte) bool {
 		if allocated {
 			return true
@@ -97,6 +100,17 @@ func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 		if total >= need {
 			found, foundSize = off, total
 			return false // first fit
+		}
+		if found != nullCellOffset {
+			return true // keep looking for a single free cell that fits
+		}
+		// Allocated cells, hive-bin headers, and malformed cells break a run.
+		if runSize == 0 || uint64(runStart)+uint64(runSize) != uint64(off) {
+			runStart, runSize = off, 0
+		}
+		runSize += total
+		if runSize >= need {
+			found, foundSize = runStart, runSize
 		}
 		return true
 	})
@@ -107,8 +121,8 @@ func (h *Hive) allocateCell(contentSize int) (uint32, error) {
 	return h.growForCell(need)
 }
 
-// claimFreeCell marks a free cell allocated, splitting off the remainder as a new free cell
-// when it is large enough to stand alone, and zeroes the allocated content.
+// claimFreeCell allocates space from a free cell or contiguous run of free cells. It
+// splits off any usable remainder as a free cell and zeroes the allocated content.
 func (h *Hive) claimFreeCell(offset uint32, total, need int) {
 	remainder := total - need
 	allocSize := need
@@ -128,10 +142,14 @@ func (h *Hive) claimFreeCell(offset uint32, total, need int) {
 	}
 }
 
-// growForCell appends a new hive bin large enough to hold a cell with content area `need`
-// (need is the full cell size, size-prefix included), allocates that cell at the start of
-// the bin, and returns its offset.
+// growForCell extends the declared hive bins with a bin large enough to hold a
+// cell of size need, including its size prefix. It returns the allocated offset
+// at the start of the new bin.
 func (h *Hive) growForCell(need int) (uint32, error) {
+	binsEnd, err := h.writableBinsEnd()
+	if err != nil {
+		return 0, err
+	}
 	binSize := align4096(hbinHeaderSize + need)
 	binOffset := h.baseBlock.HiveBinsDataSize
 
@@ -151,14 +169,50 @@ func (h *Hive) growForCell(need int) (uint32, error) {
 		binary.LittleEndian.PutUint32(bin[hbinHeaderSize:hbinHeaderSize+4], uint32(-int32(need+rem)))
 	}
 
-	h.data = append(h.data, bin...)
+	h.data = slices.Insert(h.data, binsEnd, bin...)
 	h.baseBlock.HiveBinsDataSize += uint32(binSize)
 	binary.LittleEndian.PutUint32(h.data[40:44], h.baseBlock.HiveBinsDataSize)
 	return cellOffset, nil
 }
 
-// freeCell marks the cell at offset as unallocated (positive size prefix). Adjacent free
-// cells are not coalesced.
+// writableBinsEnd locates the end of the declared hive bins in the file.
+// Check it before editing because a mutation may need to grow the hive.
+func (h *Hive) writableBinsEnd() (int, error) {
+	if h.data == nil {
+		return 0, fmt.Errorf("regf: hive is closed")
+	}
+	end := uint64(baseBlockSize) + uint64(h.baseBlock.HiveBinsDataSize)
+	if end > uint64(len(h.data)) {
+		return 0, fmt.Errorf("regf: hive bin data exceeds file size (end %d, file size %d)", end, len(h.data))
+	}
+	// Verify that the declared data ends at a bin boundary before allocating
+	// there. It can otherwise point into a bin that still contains live cells.
+	bins := h.data[baseBlockSize:end]
+	for offset := 0; offset < len(bins); {
+		var bin HiveBin
+		if _, err := bin.Unmarshal(bins[offset:]); err != nil {
+			return 0, fmt.Errorf("regf: invalid bin at offset %d: %w", offset, err)
+		}
+		if bin.Size < hbinHeaderSize {
+			return 0, fmt.Errorf("regf: invalid hive bin size %d at offset %d", bin.Size, offset)
+		}
+		if uint64(bin.Size) > uint64(len(bins)-offset) {
+			return 0, fmt.Errorf("regf: hive bin crosses the declared extent at offset %d", offset)
+		}
+		offset += int(bin.Size)
+	}
+	// A bin at this offset may still hold referenced cells if the base block
+	// understates the extent. Inserting a new bin would move their data.
+	trailing := h.data[end:]
+	if len(trailing) >= 8 && binary.LittleEndian.Uint32(trailing[:4]) == hbinSignature &&
+		binary.LittleEndian.Uint32(trailing[4:8]) == h.baseBlock.HiveBinsDataSize {
+		return 0, fmt.Errorf("regf: hive bin follows the declared extent at file offset %d", end)
+	}
+	return int(end), nil
+}
+
+// freeCell marks the cell at offset as unallocated (positive size prefix). Its contents
+// stay available to the recovery scan until the space is reused.
 func (h *Hive) freeCell(offset uint32) {
 	if sz, ok := h.cellSizeAt(offset); ok && sz < 0 {
 		h.setCellSize(offset, -sz)
@@ -238,8 +292,8 @@ func (h *Hive) freeValueCell(vkOffset uint32) {
 // compressed (Latin-1) string. The change is applied to the in-memory image; call Bytes or
 // Save to obtain the finalized hive.
 func (h *Hive) SetValue(keyPath, name string, dataType uint32, data []byte) error {
-	if h.data == nil {
-		return fmt.Errorf("regf: hive is closed")
+	if _, err := h.writableBinsEnd(); err != nil {
+		return err
 	}
 	nk, err := h.FindKey(keyPath)
 	if err != nil {
@@ -297,8 +351,8 @@ func (h *Hive) SetValue(keyPath, name string, dataType uint32, data []byte) erro
 // DeleteValue removes a named value from the key at keyPath, freeing its cells. It returns
 // an error if the key or value does not exist.
 func (h *Hive) DeleteValue(keyPath, name string) error {
-	if h.data == nil {
-		return fmt.Errorf("regf: hive is closed")
+	if _, err := h.writableBinsEnd(); err != nil {
+		return err
 	}
 	nk, err := h.FindKey(keyPath)
 	if err != nil {

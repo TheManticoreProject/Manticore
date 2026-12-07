@@ -98,18 +98,25 @@ func (t *shareModes) acquire(open *Open) bool {
 			return false
 		}
 	}
+	t.addAt(key, open)
+	return true
+}
+
+func (t *shareModes) addAt(key string, open *Open) {
 	if t.opens[key] == nil {
 		t.opens[key] = make(map[*Open]struct{})
 	}
 	t.opens[key][open] = struct{}{}
-	return true
 }
 
 // release forgets an open.
 func (t *shareModes) release(open *Open) {
 	t.mutex.Lock()
 	defer t.mutex.Unlock()
-	key := fileKey(open.tree.Share, open.currentPath())
+	t.removeAt(fileKey(open.tree.Share, open.currentPath()), open)
+}
+
+func (t *shareModes) removeAt(key string, open *Open) {
 	delete(t.opens[key], open)
 	if len(t.opens[key]) == 0 {
 		delete(t.opens, key)

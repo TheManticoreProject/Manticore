@@ -30,7 +30,11 @@ func (ctx *AuthContext) CreateNegotiateToken(negotiateFlags flags.NegotiateFlags
 
 func (ctx *AuthContext) processNegotiateInnerTokenNTLM(negotiateFlags flags.NegotiateFlags, version *version.Version) ([]byte, error) {
 	// Create NTLM NEGOTIATE message
-	ntlmNegotiate, err := negotiate.CreateNegotiateMessage(ctx.Domain, ctx.Workstation, negotiateFlags, version)
+	domain, workstation := ctx.Domain, ctx.Workstation
+	if ctx.OmitNTLMNegotiateIdentity {
+		domain, workstation = "", ""
+	}
+	ntlmNegotiate, err := negotiate.CreateNegotiateMessage(domain, workstation, negotiateFlags, version)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create NTLM NEGOTIATE message: %v", err)
 	}

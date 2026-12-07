@@ -5,7 +5,6 @@ import (
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
 	spnego_ntlm_negotiate_flags "github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/negotiate/flags"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/version"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/security"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/securitymode"
@@ -64,6 +63,7 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 		c.Workstation,
 		true,
 	)
+	authCtx.OmitNTLMNegotiateIdentity = true
 	// Pass-the-hash: when an NT hash is supplied, authenticate from it instead of the password.
 	authCtx.NTHash = creds.GetNTHash()
 
@@ -84,18 +84,10 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 			// The server only offers it back in its CHALLENGE if it is requested
 			// here, and the AUTHENTICATE performs the exchange only when the
 			// CHALLENGE confirms it.
-			spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_KEY_EXCH |
-			spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_VERSION,
+			spnego_ntlm_negotiate_flags.NTLMSSP_NEGOTIATE_KEY_EXCH,
 	)
-	v := &version.Version{
-		ProductMajorVersion: 6,
-		ProductMinorVersion: 1,
-		ProductBuild:        0,
-		Reserved:            [3]byte{0, 0, 0},
-		NTLMRevision:        version.NTLMSSP_REVISION_W2K3,
-	}
 
-	negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, v)
+	negotiateToken, err := authCtx.CreateNegotiateToken(negotiateFlags, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create NTLM negotiate token: %w", err)
 	}
@@ -177,11 +169,13 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 	// 3.2.5.3.1 both cases disable signing and encryption: the session key is
 	// meaningless. Anonymity is known from this client's own AUTHENTICATE as well
 	// as from the server's IS_NULL flag, which Samba never sets.
-	resp2Cmd, _ := resp2.Command.(*commands.SessionSetupResponse)
-	if resp2Cmd != nil {
-		session.IsGuest = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_GUEST != 0
-		session.IsNull = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_NULL != 0
+	resp2Cmd, ok := resp2.Command.(*commands.SessionSetupResponse)
+	if !ok {
+		c.Session = nil
+		return fmt.Errorf("unexpected SESSION_SETUP response command: %T", resp2.Command)
 	}
+	session.IsGuest = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_GUEST != 0
+	session.IsNull = resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_IS_NULL != 0
 	session.IsAnonymous = authCtx.IsAnonymous()
 
 	if session.IsGuest || session.IsNull || session.IsAnonymous {
@@ -189,6 +183,11 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 		session.SigningKey = session.SessionKey
 		session.SigningActive = false
 	} else {
+		if err := authCtx.VerifyServerMechListMIC(resp2Cmd.SecurityBuffer); err != nil {
+			c.Session = nil
+			return fmt.Errorf("session setup: %w", err)
+		}
+
 		// SMB 3.x: fold the (unsigned) AUTHENTICATE request into the pre-auth hash —
 		// the final SUCCESS response is excluded — then derive the key hierarchy and
 		// verify the server's signature over that response.
@@ -203,8 +202,7 @@ func (c *Client) SessionSetup(creds *credentials.Credentials) error {
 				return fmt.Errorf("session setup: SMB3 signature of final SESSION_SETUP response did not verify (derived signing key mismatch)")
 			}
 
-			if resp2Cmd != nil &&
-				resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0 {
+			if resp2Cmd.SessionFlags&commands.SMB2_SESSION_FLAG_ENCRYPT_DATA != 0 {
 				session.EncryptData = true
 			}
 		}

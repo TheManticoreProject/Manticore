@@ -8,6 +8,7 @@ import (
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/commands/command_interface"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/message/header"
 	"github.com/TheManticoreProject/Manticore/network/smb/smb_v20/types"
+	"github.com/TheManticoreProject/Manticore/windows/filesystem"
 )
 
 const (
@@ -77,6 +78,11 @@ func (c *IoctlResponse) Marshal() ([]byte, error) {
 		variable = append(variable, c.Input...)
 	}
 	if len(c.Output) > 0 {
+		if c.CtlCode == filesystem.FSCTL_QUERY_NETWORK_INTERFACE_INFO {
+			// MS-SMB2 3.3.5.15.11 sets InputOffset at the start of
+			// the buffer even though this response has no input bytes.
+			binary.LittleEndian.PutUint32(buf[24:28], header.SMB2_HEADER_SIZE+ioctlResponseFixedSize)
+		}
 		pos := header.SMB2_HEADER_SIZE + ioctlResponseFixedSize + len(variable)
 		pad := align8(pos) - pos
 		variable = append(variable, make([]byte, pad)...)

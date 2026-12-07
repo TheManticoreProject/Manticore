@@ -27,8 +27,10 @@
 // Under either policy only the listed dialects are offered: a dialect left out
 // of Options.Preferred is never negotiated.
 //
-// PolicyStrictOrder makes one native negotiate per family, reconnecting between
-// attempts and binding the first the server accepts. All the SMB2 dialects of
+// PolicyStrictOrder tries one native negotiate per family and binds the first
+// the server accepts. It reconnects after failed SMB negotiation and returns
+// immediately when the Direct TCP dial fails. Over NetBIOS, a failed initial
+// connection can also trigger fallback. All the SMB2 dialects of
 // the list share a single attempt, made at the position of the first of them,
 // whose NEGOTIATE offers exactly those dialects; within that set the server
 // selects its highest ([MS-SMB2] 3.3.5.4). So [SMB 2.1] yields SMB 2.1 even on

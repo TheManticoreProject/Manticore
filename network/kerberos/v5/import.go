@@ -269,6 +269,8 @@ func (c *KerberosClient) applyTGT(ticketRaw []byte, info messages.KrbCredInfo) e
 
 	// The client identity is the ticket's client principal; adopt it so a client
 	// created with only a KDC host is usable for pass-the-ticket.
+	c.clearSessionTickets()
+	c.credentialTGT = false
 	if info.PRealm != "" {
 		c.realm = info.PRealm
 	}

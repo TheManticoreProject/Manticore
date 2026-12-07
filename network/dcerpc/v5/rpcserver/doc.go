@@ -8,11 +8,10 @@
 //
 // # Dispatchers and associations
 //
-// A Dispatcher is the set of interfaces an endpoint answers for, and holds nothing
-// that belongs to a client. Dispatcher.Open starts an Association, which is one
-// client's conversation with the endpoint and holds what a bind establishes: which
-// interface each presentation context names, and the largest fragment that client
-// will accept. Association.Handle is what answers a PDU.
+// A Dispatcher holds an endpoint's interfaces and active association groups.
+// Dispatcher.Open starts an Association for one transport connection. It holds
+// the presentation contexts and fragment sizes that the connection negotiated.
+// Association.Handle answers a PDU.
 //
 // The split is what the transport dictates. A caller knows what one client is —
 // one open of a named pipe, one TCP connection — and the Dispatcher does not, so
@@ -21,6 +20,11 @@
 // association, which is what makes them one conversation; a request naming a
 // context its association never negotiated is faulted with
 // nca_s_fault_context_mismatch rather than guessed at.
+// Dispatcher.OpenWithEndpoint lets the transport supply its primary endpoint
+// for the secondary address in the bind acknowledgement. A transport that can
+// identify peers across connections can use Dispatcher.OpenWithPeer to allow
+// joins to an existing group. Association.Close releases the membership when
+// the transport connection ends.
 //
 // # What a Service is
 //
@@ -32,20 +36,37 @@
 //
 // # Authentication
 //
-// An endpoint refuses authenticated binds unless EnableNTLM configured it. With
-// NTLM enabled it accepts RPC_C_AUTHN_WINNT (auth_type 10) at the connect,
+// An endpoint accepts authenticated binds for its configured providers. With
+// EnableNTLM it accepts RPC_C_AUTHN_WINNT (auth_type 10) at the connect,
 // packet, integrity and privacy levels: the bind_ack carries the CHALLENGE, the
 // client's AUTH3 carries the AUTHENTICATE, which is verified against
 // NTLMAuth.CredentialLookup, and at the packet levels every request fragment is
 // verified (and at privacy decrypted) and every response fragment signed (and
-// sealed). A request on an association whose AUTH3 failed, or one without a
-// valid verifier at a packet level, is faulted with nca_s_fault_access_denied.
-// The call level (3) is refused, as is privacy without 128-bit keys. An
-// association that negotiated security cannot be rebound without it. SPNEGO
-// (auth_type 9) and Kerberos binds are still refused with a bind_nak, and an
-// alter_context carrying a verifier is faulted: it does not renegotiate
-// security. An authenticated association's PDUs are processed one at a time,
-// since its security context advances with every PDU in wire order.
+// sealed). Setting NTLMAuth.AllowSPNEGONTLM also enables RPC_C_AUTHN_GSS_NEGOTIATE
+// (auth_type 9) with NTLM. The server verifies credentials locally, checks the
+// mechanism-list MIC when required, and continues the bind with authenticated
+// alter_context PDUs carrying the same security context and protection level.
+// Protected NTLM calls use full-PDU signatures. Windows negotiates header
+// signing for integrity and privacy calls.
+//
+// EnableKerberos accepts RPC_C_AUTHN_GSS_KERBEROS (auth_type 16) at CONNECT
+// for the configured service principal. It verifies the ticket and
+// authenticator, including replay checks, before serving a call. A native
+// Windows DCE-style exchange completes in an authenticated alter_context.
+// The same service credentials enable DCE-style Kerberos SPNEGO at packet
+// integrity and, for AES-SHA1 enctypes, packet privacy. Both levels require
+// negotiated header signing. Each request and response authenticates the
+// header, padded stub and security trailer. Privacy also seals the padded stub.
+// The first protected call on a presentation context identifies its bound
+// interface in a signed verification trailer, which the dispatcher removes
+// before invoking the service.
+//
+// Requests on an association with incomplete authentication or a bad verifier
+// are faulted with nca_s_fault_access_denied. The call level (3) is refused, as
+// is NTLM privacy without 128-bit keys. A rebind must preserve the negotiated
+// protection level. An authenticated association's PDUs are
+// processed one at a time, since its security context advances with every PDU
+// in wire order.
 //
 // A request arriving in fragments is reassembled before the Service sees it, up
 // to MaxRequestStub bytes. The association does not multiplex calls, so one

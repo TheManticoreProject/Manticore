@@ -5,11 +5,11 @@ import (
 	"encoding/asn1"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 
 	"github.com/TheManticoreProject/Manticore/crypto/spnego"
-	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/challenge"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/message/header"
 	"github.com/TheManticoreProject/Manticore/crypto/spnego/ntlm/targetinfo"
 	"github.com/TheManticoreProject/Manticore/logger"
@@ -41,8 +41,12 @@ type Session struct {
 	preauthHash []byte
 	// ntlm is the NTLM exchange awaiting its AUTHENTICATE.
 	ntlm *spnego.AcceptContext
+	// ntlmFallback is the original offer while awaiting the NTLM NEGOTIATE
+	// after explicitly selecting NTLM as the alternative mechanism.
+	ntlmFallback []asn1.ObjectIdentifier
 
-	trees map[uint32]*Tree
+	trees  map[uint32]*Tree
+	shared *multichannelSession
 }
 
 // identity is what an authentication established.
@@ -56,13 +60,13 @@ type identity struct {
 func (c *Connection) sessionSetup(r *request, resp *response) nt_status.NT_STATUS {
 	req := r.command.(*commands.SessionSetupRequest)
 	if req.Flags&commands.SMB2_SESSION_FLAG_BINDING != 0 {
-		return nt_status.NT_STATUS_REQUEST_NOT_ACCEPTED
+		return c.bindChannel(r, resp, req)
 	}
 
 	session := c.sessions[r.header.SessionId]
 	switch {
 	case r.header.SessionId == 0:
-		if len(c.sessions) >= c.server.config.MaxSessionsPerConnection {
+		if !c.hasSessionSlot() {
 			return nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 		}
 		session = &Session{id: c.server.newSessionID(), preauthHash: c.preauthHash, trees: make(map[uint32]*Tree)}
@@ -92,8 +96,11 @@ func (c *Connection) sessionSetup(r *request, resp *response) nt_status.NT_STATU
 		return status
 	case nt_status.NT_STATUS_SUCCESS:
 		if status = c.establish(session, req, who, setup); status.IsSuccess() {
-			resp.sign = true
-			return status
+			if c.registerMultichannelSession(session) {
+				resp.sign = true
+				return status
+			}
+			status = nt_status.NT_STATUS_INSUFFICIENT_RESOURCES
 		}
 	}
 	delete(c.sessions, session.id)
@@ -107,29 +114,47 @@ func (c *Connection) authenticate(session *Session, token []byte) ([]byte, *iden
 		return c.finishNTLM(session, token)
 	}
 
-	if init, err := spnego.ParseNegTokenInit(token); err == nil && len(init.MechToken) > 0 && !isNTLM(init.MechToken) {
-		if c.server.config.Kerberos != nil && len(init.MechTypes) > 0 {
-			return c.acceptKerberos(init)
+	if session.ntlmFallback == nil {
+		if init, err := spnego.ParseNegTokenInit(token); err == nil && len(init.MechToken) > 0 && !isNTLM(init.MechToken) {
+			if c.server.config.Kerberos != nil && len(init.MechTypes) > 0 {
+				return c.acceptKerberos(init)
+			}
+			if !slices.ContainsFunc(init.MechTypes, spnego.NtlmOID.Equal) || init.MechTypes[0].Equal(spnego.NtlmOID) {
+				return nil, nil, nt_status.NT_STATUS_LOGON_FAILURE
+			}
+			// RFC 4178 section 3.2 requires a MIC when choosing a different
+			// mechanism. Keep the offer until the selected mechanism starts.
+			redirect, err := completionToken(spnego.NegStateRequestMIC, spnego.NtlmOID, nil)
+			if err != nil {
+				return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
+			}
+			session.ntlmFallback = init.MechTypes
+			return redirect, nil, nt_status.NT_STATUS_MORE_PROCESSING_REQUIRED
 		}
-		// The optimistic token is for a mechanism not served: steer the client to NTLM.
-		redirect, err := completionToken(spnego.NegStateAcceptIncomplete, spnego.NtlmOID, nil)
-		if err != nil {
-			return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
-		}
-		return redirect, nil, nt_status.NT_STATUS_MORE_PROCESSING_REQUIRED
 	}
 
 	config := c.server.config
-	info, err := targetinfo.BuildServerTargetInfo(config.ServerName, config.DomainName, config.DNSComputerName, config.DNSDomainName, nil)
+	accept, err := spnego.NewLocalAcceptContext(targetinfo.ServerNames{
+		NetBIOSComputerName: config.ServerName,
+		NetBIOSDomainName:   config.DomainName,
+		DNSComputerName:     config.DNSComputerName,
+		DNSDomainName:       config.DNSDomainName,
+		DNSForestName:       config.DNSForestName,
+	})
 	if err != nil {
 		return nil, nil, nt_status.NT_STATUS_INTERNAL_ERROR
 	}
-	accept := spnego.NewAcceptContext(config.DomainName, challenge.TargetTypeDomain, info)
 	accept.CredentialLookup = config.Authenticator
 	if config.OnAcceptContext != nil {
 		config.OnAcceptContext(accept)
 	}
-	challengeToken, err := accept.AcceptNegotiateToken(token)
+	var challengeToken []byte
+	if session.ntlmFallback == nil {
+		challengeToken, err = accept.AcceptNegotiateToken(token)
+	} else {
+		challengeToken, err = accept.ContinueNegotiateToken(token, session.ntlmFallback)
+		session.ntlmFallback = nil
+	}
 	if err != nil {
 		logger.Debugf("SMB2 server: unusable NTLM NEGOTIATE from %s: %v", c.remote, err)
 		return nil, nil, nt_status.NT_STATUS_INVALID_PARAMETER
@@ -170,6 +195,8 @@ func (c *Connection) finishNTLM(session *Session, token []byte) ([]byte, *identi
 // acceptKerberos verifies a Kerberos AP-REQ, which completes in one leg.
 func (c *Connection) acceptKerberos(init *spnego.NegTokenInit) ([]byte, *identity, nt_status.NT_STATUS) {
 	options := *c.server.config.Kerberos
+	// SMB uses the AP-REP subkey for mutual AES authentication (MS-KILE 3.1.1.2).
+	options.MintAESSubkey = true
 	if addr, ok := c.remote.(*net.TCPAddr); ok {
 		options.ClientAddress = addr.IP
 	}
@@ -250,10 +277,15 @@ func (c *Connection) establish(session *Session, req *commands.SessionSetupReque
 
 // logoff answers LOGOFF, releasing everything the session holds.
 func (c *Connection) logoff(r *request, resp *response) nt_status.NT_STATUS {
+	resp.signingKey = c.signingKey(r.session)
 	for _, tree := range r.session.trees {
 		c.disconnectTree(r.session, tree)
 	}
 	delete(c.sessions, r.session.id)
+	if shared := r.session.shared; shared != nil {
+		c.unregisterMultichannelSession(r.session)
+		delete(c.channelSigningKeys, r.session.id)
+	}
 	resp.command = commands.NewLogoffResponse()
 	return nt_status.NT_STATUS_SUCCESS
 }

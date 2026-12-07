@@ -264,6 +264,7 @@ var servedTrans2Subcommands = map[subcommands.Transaction2Subcommand]string{
 	subcommands.TRANS2_QUERY_FS_INFORMATION:   "describes the volume",
 	subcommands.TRANS2_OPEN2:                  "opens or creates a file through a transaction",
 	subcommands.TRANS2_CREATE_DIRECTORY:       "creates a directory",
+	subcommands.TRANS2_GET_DFS_REFERRAL:       "processes referral requests for the server's empty DFS namespace",
 	subcommands.TRANS2_SET_FS_INFORMATION:     "reserved and never implemented; refused with the mandated status",
 }
 

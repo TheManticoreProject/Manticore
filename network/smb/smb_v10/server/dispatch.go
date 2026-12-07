@@ -119,13 +119,21 @@ var sessionlessCommands = map[codes.CommandCode]bool{
 // reserved.
 const echoedRequestFlags = flags.Flags(flags.FLAGS_CASE_INSENSITIVE | flags.FLAGS_CANONICALIZED_PATHS)
 
-// echoedRequestFlags2 are the SMB_FLAGS2 bits a response mirrors from its
-// request: they record what the client and server agreed to speak, so the reply
-// has to keep speaking it.
+// MS-SMB 2.2.3.1 assigns these two wire bits in the SMB1 header.
+const (
+	smbFlags2SignatureRequired = 0x0010
+	smbFlags2IsLongName        = 0x0040
+)
+
+// echoedRequestFlags2 are the negotiation bits and client hints carried into a
+// response. The signature bit is set separately when the response is signed.
 const echoedRequestFlags2 = flags2.Flags2(flags2.FLAGS2_UNICODE |
 	flags2.FLAGS2_NT_STATUS_ERROR_CODES |
 	flags2.FLAGS2_LONG_NAMES_ALLOWED |
-	flags2.FLAGS2_EXTENDED_SECURITY)
+	flags2.FLAGS2_EXTENDED_SECURITY |
+	flags2.FLAGS2_EXTENDED_ATTRIBUTES |
+	smbFlags2SignatureRequired |
+	smbFlags2IsLongName)
 
 // replyHeader builds the response header for a request, per [MS-CIFS] 2.2.3.1.
 // The identifiers are copied verbatim so the client can correlate the reply, and

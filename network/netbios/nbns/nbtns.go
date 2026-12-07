@@ -2,7 +2,9 @@ package nbns
 
 import (
 	"fmt"
+	"maps"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -285,8 +287,8 @@ func (n *NetBIOSNameServer) MarkNameConflict(name string, scopeID string) error 
 	return nil
 }
 
-// NameTable returns a snapshot of the currently registered names as NODE_NAME
-// entries for a NODE STATUS RESPONSE (RFC 1002 4.2.18). Each entry carries the
+// NameTable returns the full registration inventory in NODE_NAME form
+// (RFC 1002 4.2.18), sorted by registration key. Each entry carries the
 // record's base name and NAME_FLAGS derived from the record: the G bit reflects
 // a group name, ACT reflects an active registration and CNF a name in conflict.
 // The owner-node-type (ONT) bits are left at 0 (B node). The name table does not
@@ -294,11 +296,28 @@ func (n *NetBIOSNameServer) MarkNameConflict(name string, scopeID string) error 
 // (0x20) unless a caller registered a full 16-byte name whose final byte is the
 // suffix; the marshaller (NodeName.marshal) supplies that padding.
 func (n *NetBIOSNameServer) NameTable() []NodeName {
+	return n.nameTable(nil)
+}
+
+// nameTable restricts a query's snapshot to active names in its scope. It
+// returns nil if a specific target name is absent from that snapshot. A nil
+// query returns the full inventory.
+func (n *NetBIOSNameServer) nameTable(query *NetBIOSName) []NodeName {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 
+	eligible := query == nil || query.Name == nodeStatusWildcardName
 	entries := make([]NodeName, 0, len(n.names))
-	for _, record := range n.names {
+	for _, key := range slices.Sorted(maps.Keys(n.names)) {
+		record := n.names[key]
+		if query != nil && (record.Status != Active || !equalScope(record.ScopeID, query.ScopeID)) {
+			continue
+		}
+		// The wire decoder strips space padding from the query name. Match
+		// the stored name the same way, keeping case and the service suffix.
+		if !eligible && strings.TrimRight(record.Name, " ") == query.Name {
+			eligible = true
+		}
 		// Recover the 16-byte NetBIOS form so the trailing suffix byte, if the
 		// caller embedded one, becomes the NODE_NAME suffix; a shorter base name
 		// yields a space-padded suffix.
@@ -326,7 +345,31 @@ func (n *NetBIOSNameServer) NameTable() []NodeName {
 		})
 	}
 
+	if !eligible {
+		return nil
+	}
 	return entries
+}
+
+// equalScope folds only ASCII letters in DNS scope labels (RFC 1001 section 9
+// and RFC 4343 section 3), preserving the identity of other stored bytes.
+func equalScope(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range len(a) {
+		left, right := a[i], b[i]
+		if left >= 'A' && left <= 'Z' {
+			left += 'a' - 'A'
+		}
+		if right >= 'A' && right <= 'Z' {
+			right += 'a' - 'A'
+		}
+		if left != right {
+			return false
+		}
+	}
+	return true
 }
 
 // CleanExpiredNames removes names that have exceeded their TTL

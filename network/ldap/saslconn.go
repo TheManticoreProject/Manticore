@@ -58,8 +58,14 @@ type gssSASLCipher struct {
 func (c *gssSASLCipher) wrap(plaintext []byte) ([]byte, error) { return c.ctx.Wrap(plaintext, c.seal) }
 
 func (c *gssSASLCipher) unwrap(buffer []byte) ([]byte, error) {
-	pt, _, err := c.ctx.Unwrap(buffer)
-	return pt, err
+	plaintext, sealed, err := c.ctx.Unwrap(buffer)
+	if err != nil {
+		return nil, err
+	}
+	if c.seal && !sealed {
+		return nil, fmt.Errorf("ldap gssapi: received an unsealed message on a sealed SASL connection")
+	}
+	return plaintext, nil
 }
 
 func (c *gssSASLCipher) maxSend() int { return c.max }
@@ -152,9 +158,6 @@ func (c *saslConn) framedRead(p []byte) (int, error) {
 			return 0, err
 		}
 		n := binary.BigEndian.Uint32(hdr[:])
-		if n == 0 {
-			return 0, nil
-		}
 		// The client advertised saslClientMaxRecv as its receive limit (RFC 4752
 		// section 3.3); refuse a larger length instead of allocating whatever
 		// the four-byte header claims.
