@@ -4,8 +4,7 @@
 // profile token (0x7007/0xF007, iSeriesNavigatorReverse docs/21) and end
 // server (0x7006).
 //
-// Layouts follow the JTOpen 4.8 generation the V5R4 baseline targets
-// (client data-stream level 2, client CCSID 13488), as recorded in
+// Layouts follow the V5R4 baseline (client CCSID 13488), as recorded in
 // iSeriesNavigatorReverse docs/05-signon-and-authentication.md and the
 // golden request frames in docs/10-v5r4-compatibility-and-golden-vectors.md.
 //
@@ -49,10 +48,12 @@ const (
 	CPTokenTimeout       uint16 = 0x1117
 )
 
-// Values sent by the JTOpen 4.8 generation.
+// Values sent by the client.
 const (
-	ClientVersion         uint32 = 1
-	ClientDataStreamLevel uint16 = 2
+	ClientVersion uint32 = 1
+	// ClientDataStreamLevel is what current JTOpen advertises to the
+	// Sign-on server; the V5R4 golden value was 2 (see issue #2111).
+	ClientDataStreamLevel uint16 = 10
 	// ClientCCSID is UTF-16 (13488); current JTOpen sends 1200.
 	ClientCCSID uint32 = 13488
 )

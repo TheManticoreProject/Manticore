@@ -12,7 +12,7 @@ type ExchangeAttributesRequest struct {
 	ClientSeed *[8]byte
 }
 
-// Frame encodes the request: client version 1 and data-stream level 2.
+// Frame encodes the request: client version 1 and data-stream level 10.
 func (r ExchangeAttributesRequest) Frame() hostserver.Frame {
 	fields := []hostserver.Field{
 		{CodePoint: CPVersion, Value: u32(ClientVersion)},

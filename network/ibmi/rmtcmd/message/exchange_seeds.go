@@ -14,10 +14,11 @@ const (
 	SeedAttributesLevel4 = startup.SeedAttributesLevel4
 )
 
-// ExchangeSeedsFrame encodes request 0x7001 with SeedAttributes: the 8-byte
-// client seed is the whole template.
+// ExchangeSeedsFrame encodes request 0x7001 with SeedAttributesLevel4:
+// current JTOpen sets the attribute byte to 0x03 on every seed exchange
+// (see issue #2111). The 8-byte client seed is the whole template.
 func ExchangeSeedsFrame(clientSeed [8]byte) hostserver.Frame {
-	return ExchangeSeedsFrameWithAttributes(clientSeed, SeedAttributes)
+	return ExchangeSeedsFrameWithAttributes(clientSeed, SeedAttributesLevel4)
 }
 
 // ExchangeSeedsFrameWithAttributes encodes request 0x7001 with the given
