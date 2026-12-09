@@ -1,11 +1,12 @@
 package auth
 
 import (
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
+	"time"
 )
 
 // SeedLength is the size of a client or server seed.
@@ -21,11 +22,19 @@ const maxSeedDraws = 64
 // ErrSeedSource is returned when the random source cannot produce a seed.
 var ErrSeedSource = errors.New("auth: cannot generate a client seed")
 
-// NewSeed draws a client seed uniformly from [1, 0xDFFFFFFFFFFFFFFF] by
-// rejection sampling. A nil r uses crypto/rand.
+// lastTimeSeed is the last millisecond value handed out by the clock
+// source, so two seeds requested within the same millisecond still differ.
+var lastTimeSeed atomic.Int64
+
+// NewSeed returns the client seed. With a nil r it encodes the current UTC
+// time in milliseconds, as JTOpen's System.currentTimeMillis() fills it
+// (issue #2112); with an explicit reader it draws uniformly from
+// [1, 0xDFFFFFFFFFFFFFFF] by rejection sampling.
 func NewSeed(r io.Reader) ([SeedLength]byte, error) {
 	if r == nil {
-		r = rand.Reader
+		var seed [SeedLength]byte
+		binary.BigEndian.PutUint64(seed[:], timeSeed())
+		return seed, nil
 	}
 	var seed [SeedLength]byte
 	for i := 0; i < maxSeedDraws; i++ {
@@ -37,6 +46,21 @@ func NewSeed(r io.Reader) ([SeedLength]byte, error) {
 		}
 	}
 	return [SeedLength]byte{}, fmt.Errorf("%w: no value in range after %d draws", ErrSeedSource, maxSeedDraws)
+}
+
+// timeSeed returns the current UTC time in milliseconds, advanced past any
+// value already handed out so rapid back-to-back calls still differ.
+func timeSeed() uint64 {
+	ms := time.Now().UnixMilli()
+	for {
+		prev := lastTimeSeed.Load()
+		if ms <= prev {
+			ms = prev + 1
+		}
+		if lastTimeSeed.CompareAndSwap(prev, ms) {
+			return uint64(ms)
+		}
+	}
 }
 
 // ValidSeed reports whether seed is in the range the host servers accept.

@@ -2,11 +2,13 @@ package auth
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Known-answer vectors from iSeriesNavigatorReverse
@@ -326,5 +328,32 @@ func TestNewPasswordCredentialRejects(t *testing.T) {
 	}
 	if _, err := Derive(c, Family(9), kaClientSeed, kaServerSeed); err == nil {
 		t.Error("unknown family accepted")
+	}
+}
+
+// TestNewSeedDefaultsToEpochMilliseconds covers #2112: JTOpen fills the
+// client seed with System.currentTimeMillis(), so a nil source must
+// decode to the current epoch time in milliseconds, and two back-to-back
+// seeds must still differ. The tolerance absorbs the first time.Now()
+// cost in a fresh test process and wall-clock steps; a uniform random
+// 64-bit value lands inside the window with probability ~1e-17.
+func TestNewSeedDefaultsToEpochMilliseconds(t *testing.T) {
+	const toleranceMs = 5_000
+	before := time.Now().UnixMilli()
+	seed, err := NewSeed(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := int64(binary.BigEndian.Uint64(seed[:]))
+	after := time.Now().UnixMilli()
+	if got < before-toleranceMs || got > after+toleranceMs {
+		t.Fatalf("seed %x decodes to %d ms, outside [%d, %d]", seed, got, before-toleranceMs, after+toleranceMs)
+	}
+	next, err := NewSeed(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next == seed {
+		t.Errorf("back-to-back default seeds are equal: %x", seed)
 	}
 }
