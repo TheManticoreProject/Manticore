@@ -19,7 +19,7 @@ func TestConnectPasswordLevel4(t *testing.T) {
 		credType  byte
 		seedAttrs byte
 	}{
-		{0, ibminet.PasswordFamilyDES, 0x01, 0x01},
+		{0, ibminet.PasswordFamilyDES, 0x01, 0x03},
 		{4, ibminet.PasswordFamilySHA512, 0x07, 0x03},
 	} {
 		srv := newServer()

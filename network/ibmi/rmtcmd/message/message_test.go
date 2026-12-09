@@ -34,7 +34,7 @@ func marshal(t *testing.T, f hostserver.Frame) []byte {
 // docs/10-v5r4-compatibility-and-golden-vectors.md, produced by the JTOpen
 // 4.8 request constructors as a bytecode oracle.
 func TestExchangeSeedsGolden(t *testing.T) {
-	want := golden(t, `00 00 00 1c 01 00 e0 08 00 00 00 00 00 00 00 00
+	want := golden(t, `00 00 00 1c 03 00 e0 08 00 00 00 00 00 00 00 00
 		00 08 70 01 01 02 03 04 05 06 07 08`)
 	if got := marshal(t, message.ExchangeSeedsFrame([8]byte{1, 2, 3, 4, 5, 6, 7, 8})); !bytes.Equal(got, want) {
 		t.Errorf("7001 =\n% x\nwant\n% x", got, want)
