@@ -359,6 +359,19 @@ func TestReadCancellationReturnsPartialAndCloses(t *testing.T) {
 	wantLog(t, s, "QGYOLAUS", "QGYGTLE", "QGYGTLE", "QGYCLST")
 }
 
+func TestReadCancellationFromPageCallReturnsPartialAndCloses(t *testing.T) {
+	s := newServer(t, 25)
+	// The context ends while the page call is in flight, so the call itself
+	// returns the cancellation rather than the loop noticing it before the call.
+	s.pageErr, s.pageErrStart = context.Canceled, 11
+	res, err := openlist.Read(context.Background(), s, cfg(10), open)
+	if !errors.Is(err, context.Canceled) || res == nil || !res.Partial {
+		t.Fatalf("result %v, %v", res, err)
+	}
+	checkRecords(t, res, 1, 10)
+	wantLog(t, s, "QGYOLAUS", "QGYGTLE", "QGYGTLE", "QGYCLST")
+}
+
 func TestReadJoinsCloseFailure(t *testing.T) {
 	s := newServer(t, 25)
 	s.pageErr, s.pageErrStart = errors.New("primary page failure"), 11
