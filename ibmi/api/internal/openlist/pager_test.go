@@ -45,6 +45,9 @@ type listServer struct {
 	buildPolls int
 	buildFinal byte
 	infoCalls  int
+	// infoDelay delays every list-information reply, to model a server that
+	// answers a status poll after the build deadline.
+	infoDelay time.Duration
 
 	mu        sync.Mutex
 	held      bool
@@ -116,6 +119,15 @@ func (c listCaller) Call(ctx context.Context, call rpc.Call) (*rpc.Result, error
 		count := int(int32(binary.BigEndian.Uint32(params[4].InputBytes())))
 		start := int(int32(binary.BigEndian.Uint32(params[5].InputBytes())))
 		if count == 0 && start == 0 { // list-information request
+			if s.infoDelay > 0 {
+				timer := time.NewTimer(s.infoDelay)
+				defer timer.Stop()
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+			}
 			s.infoCalls++
 			status := byte(0xF0)
 			if s.infoCalls > s.buildPolls {
@@ -451,6 +463,21 @@ func TestReadWaitsForAsynchronousBuild(t *testing.T) {
 	}
 	want := []string{"QGYOLAUS", "QGYGTLE", "QGYGTLE", "QGYGTLE", "QGYGTLE", "QGYGTLE", "QGYGTLE", "QGYGTLE", "QGYCLST"}
 	wantLog(t, s, want...)
+}
+
+// A server that answers the status poll after MaxBuildWait must not be allowed
+// to turn a late completion into a successful read.
+func TestReadRejectsBuildAnsweredAfterDeadline(t *testing.T) {
+	s := newServer(t, 25)
+	s.async, s.buildPolls, s.infoDelay = true, 0, 150*time.Millisecond
+	c := asyncCfg(10)
+	c.MaxBuildWait = 30 * time.Millisecond
+	if res, err := openlist.Read(context.Background(), s, c, openAsync); res != nil || !errors.Is(err, openlist.ErrBuildTimeout) {
+		t.Errorf("late completion: %v, %v", res, err)
+	}
+	if got := programs(s.log); got[len(got)-1] != "QGYCLST" {
+		t.Errorf("list not closed after the late completion: %v", got)
+	}
 }
 
 func TestReadAsynchronousBuildFailures(t *testing.T) {
