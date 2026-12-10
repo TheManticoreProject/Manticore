@@ -181,7 +181,9 @@ func (s *Session) receiveChained(ctx context.Context, corr uint32) (hostserver.F
 }
 
 // Close releases the file handle. It is sent once; later calls return nil.
-// On a session that is already unusable it only marks the File closed.
+// A close that never reached the server leaves the File open, so a later call
+// with a usable context can still release the handle. On a session that is
+// already unusable it only marks the File closed.
 func (f *File) Close(ctx context.Context) error {
 	const op = "close"
 	s := f.s
@@ -190,8 +192,8 @@ func (f *File) Close(ctx context.Context) error {
 	if f.closed {
 		return nil
 	}
-	f.closed = true
 	if s.conn.Err() != nil {
+		f.closed = true
 		return nil // the server job, and with it the handle, is gone
 	}
 	corr, err := s.corr.Next()
@@ -200,9 +202,20 @@ func (f *File) Close(ctx context.Context) error {
 	}
 	reply, err := s.exchange(ctx, op, message.CloseFrame(corr, f.handle), message.ReplyClose, message.ReplyReturnCode)
 	if err != nil {
+		// A close that never reached the server leaves the handle open, so a
+		// later call with a usable context can still release it.
+		var outcome *OutcomeError
+		if !errors.As(err, &outcome) || outcome.MayHaveExecuted {
+			f.closed = true
+		}
 		return err
 	}
-	return s.returnCode(op, reply)
+	if err := s.returnCode(op, reply); err != nil {
+		f.closed = true
+		return err
+	}
+	f.closed = true
+	return nil
 }
 
 // ReadFile opens path, reads it to end of file and closes it. limit (at
@@ -217,7 +230,9 @@ func (s *Session) ReadFile(ctx context.Context, path string, limit int) ([]byte,
 		return nil, err
 	}
 	data, err := readAll(ctx, f, limit)
-	if cerr := f.Close(ctx); err == nil {
+	// The handle has to be released even when the read context is done, or it
+	// stays open on the server until the session ends.
+	if cerr := f.Close(context.WithoutCancel(ctx)); err == nil {
 		err = cerr
 	}
 	if err != nil {

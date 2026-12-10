@@ -164,6 +164,32 @@ func TestStartWithProfileToken(t *testing.T) {
 	}
 }
 
+// A close whose context is already canceled never reaches the server, so the
+// handle is still open and a later call must be able to release it.
+func TestCloseAfterCanceledContextKeepsHandleForRetry(t *testing.T) {
+	ctx := context.Background()
+	srv := newServer()
+	s := session(t, srv, ifs.StartOptions{})
+	f, err := s.Open(ctx, "/home/canary/small.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := f.Close(canceled); !errors.Is(err, context.Canceled) {
+		t.Fatalf("close with a canceled context = %v, want context.Canceled", err)
+	}
+	if n := srv.Count(0x0009); n != 0 {
+		t.Fatalf("the peer received %d close requests, want 0", n)
+	}
+	if err := f.Close(ctx); err != nil {
+		t.Fatalf("close after the cancellation = %v", err)
+	}
+	if n := srv.Count(0x0009); n != 1 {
+		t.Errorf("the peer received %d close requests after the retry, want 1", n)
+	}
+}
+
 func TestOpenReadClose(t *testing.T) {
 	ctx := context.Background()
 	srv := newServer()
