@@ -242,6 +242,13 @@ func readPages(ctx context.Context, caller rpc.Caller, cfg Config, opened Opened
 		}
 		page, err := qgygtle.Get(ctx, caller, req, cfg.JobCodec)
 		if err != nil {
+			// A page call that fails because the context ended keeps the pages
+			// read before it, as the Read contract promises; any other failure
+			// returns no result.
+			if res.Count > 0 && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				res.Partial = true
+				return res, err
+			}
 			return nil, err
 		}
 		switch {
