@@ -146,7 +146,7 @@ func (c *Client) connect(ctx context.Context, cred ibminet.Credential) (SessionI
 		return SessionInfo{}, nil, fmt.Errorf("client: discover services: %w", err)
 	}
 	dialer := c.cfg.dialer()
-	so, err := signon.Validate(ctx, catalog.Signon, cred, signon.Options{Dialer: dialer, CleanupTimeout: c.cfg.CleanupTimeout})
+	so, err := signon.Validate(ctx, catalog.Signon, cred, signon.Options{Dialer: dialer, CleanupTimeout: c.cfg.CleanupTimeout, Rand: c.cfg.seedReader()})
 	if err != nil {
 		return SessionInfo{}, nil, err
 	}
@@ -154,7 +154,7 @@ func (c *Client) connect(ctx context.Context, cred ibminet.Credential) (SessionI
 	if err != nil {
 		return SessionInfo{}, nil, err
 	}
-	session, err := rmtcmd.Start(ctx, conn, cred, so.PasswordFamily, rmtcmd.StartOptions{NLV: c.cfg.NLV, JobCCSIDOverride: c.cfg.JobCCSIDOverride, Limits: c.cfg.limits()})
+	session, err := rmtcmd.Start(ctx, conn, cred, so.PasswordFamily, rmtcmd.StartOptions{NLV: c.cfg.NLV, JobCCSIDOverride: c.cfg.JobCCSIDOverride, Limits: c.cfg.limits(), Rand: c.cfg.seedReader()})
 	if err != nil {
 		return SessionInfo{}, nil, err // Start closed conn
 	}
@@ -221,5 +221,5 @@ func (c *Client) GenerateProfileToken(ctx context.Context, cred *ibminet.Passwor
 	if err != nil && catalog.Signon.Port == 0 {
 		return nil, fmt.Errorf("client: discover services: %w", err)
 	}
-	return signon.GenerateProfileToken(ctx, catalog.Signon, cred, req, signon.Options{Dialer: c.cfg.dialer(), CleanupTimeout: c.cfg.CleanupTimeout})
+	return signon.GenerateProfileToken(ctx, catalog.Signon, cred, req, signon.Options{Dialer: c.cfg.dialer(), CleanupTimeout: c.cfg.CleanupTimeout, Rand: c.cfg.seedReader()})
 }

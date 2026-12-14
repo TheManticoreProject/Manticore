@@ -40,5 +40,5 @@ func (c *Client) OpenIFS(ctx context.Context, cred ibminet.Credential) (*ifs.Ses
 	if err != nil {
 		return nil, err
 	}
-	return ifs.Start(ctx, conn, cred, info.PasswordFamily, ifs.StartOptions{SystemCCSID: info.SystemCCSID})
+	return ifs.Start(ctx, conn, cred, info.PasswordFamily, ifs.StartOptions{SystemCCSID: info.SystemCCSID, Rand: c.cfg.seedReader()})
 }

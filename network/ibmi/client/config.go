@@ -3,11 +3,13 @@ package client
 import (
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/TheManticoreProject/Manticore/ibmi/ccsid"
 	ibminet "github.com/TheManticoreProject/Manticore/network/ibmi"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/hostserver"
+	"github.com/TheManticoreProject/Manticore/network/ibmi/internal/auth"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/rmtcmd"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/rmtcmd/message"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/servicemapper"
@@ -53,6 +55,11 @@ type Config struct {
 	CleanupTimeout time.Duration
 	// MaxFrame caps every host-server frame (default 16 MiB, 20 B..64 MiB).
 	MaxFrame uint32
+
+	// UseTimestampSeed sends the current Unix time in milliseconds as the
+	// client seed, for JTOpen compatibility. It is predictable and can
+	// repeat within a millisecond. The default uses cryptographic randomness.
+	UseTimestampSeed bool
 
 	// NLV is the four-digit national-language version (default 2924).
 	NLV string
@@ -173,4 +180,11 @@ func (c Config) dialer() *hostserver.Dialer {
 		TLS:     c.TLS,
 		Conn:    hostserver.Options{MaxFrame: c.MaxFrame, OperationTimeout: c.OperationTimeout, Tracer: c.Tracer},
 	}
+}
+
+func (c Config) seedReader() io.Reader {
+	if c.UseTimestampSeed {
+		return auth.TimestampSeedReader{}
+	}
+	return nil
 }

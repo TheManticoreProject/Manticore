@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 )
 
 // SeedLength is the size of a client or server seed.
@@ -21,8 +22,8 @@ const maxSeedDraws = 64
 // ErrSeedSource is returned when the random source cannot produce a seed.
 var ErrSeedSource = errors.New("auth: cannot generate a client seed")
 
-// NewSeed draws a client seed uniformly from [1, 0xDFFFFFFFFFFFFFFF] by
-// rejection sampling. A nil r uses crypto/rand.
+// NewSeed returns a client seed in the accepted range. A nil reader uses
+// the system cryptographic random source.
 func NewSeed(r io.Reader) ([SeedLength]byte, error) {
 	if r == nil {
 		r = rand.Reader
@@ -37,6 +38,19 @@ func NewSeed(r io.Reader) ([SeedLength]byte, error) {
 		}
 	}
 	return [SeedLength]byte{}, fmt.Errorf("%w: no value in range after %d draws", ErrSeedSource, maxSeedDraws)
+}
+
+// TimestampSeedReader provides an eight-byte seed containing the current Unix
+// time in milliseconds, the convention used by JTOpen. Calls within the
+// same millisecond can return the same seed.
+type TimestampSeedReader struct{}
+
+func (TimestampSeedReader) Read(p []byte) (int, error) {
+	if len(p) < SeedLength {
+		return 0, io.ErrShortBuffer
+	}
+	binary.BigEndian.PutUint64(p, uint64(time.Now().UnixMilli()))
+	return SeedLength, nil
 }
 
 // ValidSeed reports whether seed is in the range the host servers accept.

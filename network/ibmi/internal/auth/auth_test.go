@@ -2,11 +2,13 @@ package auth
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Known-answer vectors from iSeriesNavigatorReverse
@@ -326,5 +328,23 @@ func TestNewPasswordCredentialRejects(t *testing.T) {
 	}
 	if _, err := Derive(c, Family(9), kaClientSeed, kaServerSeed); err == nil {
 		t.Error("unknown family accepted")
+	}
+}
+
+func TestTimestampSeedReaderUsesWallClockUnderLoad(t *testing.T) {
+	reader := TimestampSeedReader{}
+	before := time.Now().UnixMilli()
+	var seed [SeedLength]byte
+	for range 10_000 {
+		var err error
+		seed, err = NewSeed(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := time.Now().UnixMilli()
+	got := int64(binary.BigEndian.Uint64(seed[:]))
+	if got < before || got > after {
+		t.Errorf("timestamp seed is %d ms, want a value in [%d, %d]", got, before, after)
 	}
 }
