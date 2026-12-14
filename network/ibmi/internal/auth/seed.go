@@ -1,11 +1,11 @@
 package auth
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"sync/atomic"
 	"time"
 )
 
@@ -22,19 +22,11 @@ const maxSeedDraws = 64
 // ErrSeedSource is returned when the random source cannot produce a seed.
 var ErrSeedSource = errors.New("auth: cannot generate a client seed")
 
-// lastTimeSeed is the last millisecond value handed out by the clock
-// source, so two seeds requested within the same millisecond still differ.
-var lastTimeSeed atomic.Int64
-
-// NewSeed returns the client seed. With a nil r it encodes the current UTC
-// time in milliseconds, as JTOpen's System.currentTimeMillis() fills it
-// (issue #2112); with an explicit reader it draws uniformly from
-// [1, 0xDFFFFFFFFFFFFFFF] by rejection sampling.
+// NewSeed returns a client seed in the accepted range. A nil reader uses
+// the system cryptographic random source.
 func NewSeed(r io.Reader) ([SeedLength]byte, error) {
 	if r == nil {
-		var seed [SeedLength]byte
-		binary.BigEndian.PutUint64(seed[:], timeSeed())
-		return seed, nil
+		r = rand.Reader
 	}
 	var seed [SeedLength]byte
 	for i := 0; i < maxSeedDraws; i++ {
@@ -48,19 +40,17 @@ func NewSeed(r io.Reader) ([SeedLength]byte, error) {
 	return [SeedLength]byte{}, fmt.Errorf("%w: no value in range after %d draws", ErrSeedSource, maxSeedDraws)
 }
 
-// timeSeed returns the current UTC time in milliseconds, advanced past any
-// value already handed out so rapid back-to-back calls still differ.
-func timeSeed() uint64 {
-	ms := time.Now().UnixMilli()
-	for {
-		prev := lastTimeSeed.Load()
-		if ms <= prev {
-			ms = prev + 1
-		}
-		if lastTimeSeed.CompareAndSwap(prev, ms) {
-			return uint64(ms)
-		}
+// TimestampSeedReader provides an eight-byte seed containing the current Unix
+// time in milliseconds, the convention used by JTOpen. Calls within the
+// same millisecond can return the same seed.
+type TimestampSeedReader struct{}
+
+func (TimestampSeedReader) Read(p []byte) (int, error) {
+	if len(p) < SeedLength {
+		return 0, io.ErrShortBuffer
 	}
+	binary.BigEndian.PutUint64(p, uint64(time.Now().UnixMilli()))
+	return SeedLength, nil
 }
 
 // ValidSeed reports whether seed is in the range the host servers accept.

@@ -40,5 +40,5 @@ func (c *Client) OpenDataQueue(ctx context.Context, cred ibminet.Credential) (*d
 	if err != nil {
 		return nil, err
 	}
-	return dataqueue.Start(ctx, conn, cred, info.PasswordFamily, dataqueue.StartOptions{SystemCCSID: info.SystemCCSID})
+	return dataqueue.Start(ctx, conn, cred, info.PasswordFamily, dataqueue.StartOptions{SystemCCSID: info.SystemCCSID, Rand: c.cfg.seedReader()})
 }

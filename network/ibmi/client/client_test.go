@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ibminet "github.com/TheManticoreProject/Manticore/network/ibmi"
+	"github.com/TheManticoreProject/Manticore/network/ibmi/hostserver"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/internal/hosttest"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/signon"
 )
@@ -122,6 +123,67 @@ func TestConnectAndClose(t *testing.T) {
 		t.Error("SessionInfo still Connected after Close")
 	}
 	waitGoroutines(t, base)
+}
+
+func TestClientTimestampSeeds(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		optIn bool
+	}{
+		{name: "random by default"},
+		{name: "timestamp opt-in", optIn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			srv := newServer()
+			c := newClient(t, srv, func(cfg *Config) { cfg.UseTimestampSeed = tc.optIn })
+			cred := credential(t, testPassword)
+			defer cred.Destroy()
+			defer c.Close()
+			before := time.Now().UnixMilli() - 1
+			if err := c.Connect(ctx, cred); err != nil {
+				t.Fatal(err)
+			}
+			dq, err := c.OpenDataQueue(ctx, cred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dq.Close()
+			remoteFiles, err := c.OpenIFS(ctx, cred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer remoteFiles.Close()
+			token, err := c.GenerateProfileToken(ctx, cred, signon.TokenRequest{Type: ibminet.TokenSingleUse, Timeout: time.Minute})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer token.Destroy()
+			after := time.Now().UnixMilli() + 1
+			counts := make(map[uint16]int)
+			for _, req := range srv.Requests() {
+				if req.RequestID != 0x7003 && req.RequestID != 0x7001 {
+					continue
+				}
+				counts[req.ServerID]++
+				ms := int64(binary.BigEndian.Uint64(req.ClientSeed[:]))
+				if gotTimestamp := ms >= before && ms <= after; gotTimestamp != tc.optIn {
+					t.Errorf("server ID 0x%04X request 0x%04X: timestamp seed = %t, want %t",
+						req.ServerID, req.RequestID, gotTimestamp, tc.optIn)
+				}
+			}
+			for serverID, want := range map[uint16]int{
+				hostserver.ServerIDSignon:        2,
+				hostserver.ServerIDRemoteCommand: 1,
+				hostserver.ServerIDFile:          1,
+				hostserver.ServerIDDataQueue:     1,
+			} {
+				if counts[serverID] != want {
+					t.Errorf("server ID 0x%04X: got %d seed exchanges, want %d", serverID, counts[serverID], want)
+				}
+			}
+		})
+	}
 }
 
 func TestConnectOnlyOnce(t *testing.T) {

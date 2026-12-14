@@ -331,29 +331,20 @@ func TestNewPasswordCredentialRejects(t *testing.T) {
 	}
 }
 
-// TestNewSeedDefaultsToEpochMilliseconds covers #2112: JTOpen fills the
-// client seed with System.currentTimeMillis(), so a nil source must
-// decode to the current epoch time in milliseconds, and two back-to-back
-// seeds must still differ. The tolerance absorbs the first time.Now()
-// cost in a fresh test process and wall-clock steps; a uniform random
-// 64-bit value lands inside the window with probability ~1e-17.
-func TestNewSeedDefaultsToEpochMilliseconds(t *testing.T) {
-	const toleranceMs = 5_000
+func TestTimestampSeedReaderUsesWallClockUnderLoad(t *testing.T) {
+	reader := TimestampSeedReader{}
 	before := time.Now().UnixMilli()
-	seed, err := NewSeed(nil)
-	if err != nil {
-		t.Fatal(err)
+	var seed [SeedLength]byte
+	for range 10_000 {
+		var err error
+		seed, err = NewSeed(reader)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	got := int64(binary.BigEndian.Uint64(seed[:]))
 	after := time.Now().UnixMilli()
-	if got < before-toleranceMs || got > after+toleranceMs {
-		t.Fatalf("seed %x decodes to %d ms, outside [%d, %d]", seed, got, before-toleranceMs, after+toleranceMs)
-	}
-	next, err := NewSeed(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next == seed {
-		t.Errorf("back-to-back default seeds are equal: %x", seed)
+	got := int64(binary.BigEndian.Uint64(seed[:]))
+	if got < before || got > after {
+		t.Errorf("timestamp seed is %d ms, want a value in [%d, %d]", got, before, after)
 	}
 }
