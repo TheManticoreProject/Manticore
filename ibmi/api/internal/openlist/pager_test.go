@@ -47,7 +47,8 @@ type listServer struct {
 	infoCalls  int
 	// infoDelay delays every list-information reply, to model a server that
 	// answers a status poll after the build deadline.
-	infoDelay time.Duration
+	infoDelay       time.Duration
+	infoDeadlineErr error
 
 	mu        sync.Mutex
 	held      bool
@@ -124,7 +125,7 @@ func (c listCaller) Call(ctx context.Context, call rpc.Call) (*rpc.Result, error
 				defer timer.Stop()
 				select {
 				case <-ctx.Done():
-					return nil, ctx.Err()
+					return nil, errors.Join(ctx.Err(), s.infoDeadlineErr)
 				case <-timer.C:
 				}
 			}
@@ -372,6 +373,28 @@ func TestReadCancellationFromPageCallReturnsPartialAndCloses(t *testing.T) {
 	wantLog(t, s, "QGYOLAUS", "QGYGTLE", "QGYGTLE", "QGYCLST")
 }
 
+func TestReadRejectsMalformedPageDuringCancellation(t *testing.T) {
+	s := newServer(t, 25)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.pageHook = func(start int) (listinfo.Info, error, bool) {
+		if start == 11 {
+			cancel()
+			return listinfo.Info{
+				TotalRecords: 25, RecordsReturned: 10, Handle: s.handle,
+				RecordLength: recLen + 1, Complete: listinfo.CompleteAccurate,
+				Status: listinfo.StatusComplete, InfoLength: 10 * recLen, FirstRecord: 11,
+			}, nil, true
+		}
+		return listinfo.Info{}, nil, false
+	}
+	res, err := openlist.Read(ctx, s, cfg(10), open)
+	if res != nil || !errors.Is(err, qgygtle.ErrInvalidPage) {
+		t.Fatalf("result %v, error %v", res, err)
+	}
+	wantLog(t, s, "QGYOLAUS", "QGYGTLE", "QGYGTLE", "QGYCLST")
+}
+
 func TestReadJoinsCloseFailure(t *testing.T) {
 	s := newServer(t, 25)
 	s.pageErr, s.pageErrStart = errors.New("primary page failure"), 11
@@ -491,6 +514,20 @@ func TestReadRejectsBuildAnsweredAfterDeadline(t *testing.T) {
 	if got := programs(s.log); got[len(got)-1] != "QGYCLST" {
 		t.Errorf("list not closed after the late completion: %v", got)
 	}
+}
+
+func TestReadBuildDeadlinePreservesSessionLossAndSkipsClose(t *testing.T) {
+	s := newServer(t, 25)
+	s.async, s.infoDelay = true, 150*time.Millisecond
+	transportErr := fmt.Errorf("status reply interrupted: %w", rpc.ErrSessionLost)
+	s.infoDeadlineErr = transportErr
+	c := asyncCfg(10)
+	c.MaxBuildWait = 50 * time.Millisecond
+	res, err := openlist.Read(context.Background(), s, c, openAsync)
+	if res != nil || !errors.Is(err, openlist.ErrBuildTimeout) || !errors.Is(err, transportErr) {
+		t.Fatalf("result %v, error %v", res, err)
+	}
+	wantLog(t, s, "QGYOLAUS", "QGYGTLE")
 }
 
 func TestReadAsynchronousBuildFailures(t *testing.T) {

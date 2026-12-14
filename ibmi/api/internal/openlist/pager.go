@@ -218,8 +218,8 @@ func waitBuilt(ctx context.Context, caller rpc.Caller, cfg Config, opened Opened
 			Library: cfg.Library, Handle: opened.Handle, ErrorCode: cfg.ErrorCode,
 		}, cfg.JobCodec)
 		if err != nil {
-			if ctx.Err() == nil && pollCtx.Err() != nil {
-				return info, fmt.Errorf("%w: the status poll did not answer within %s", ErrBuildTimeout, cfg.MaxBuildWait)
+			if ctx.Err() == nil && pollCtx.Err() != nil && errors.Is(err, context.DeadlineExceeded) {
+				return info, fmt.Errorf("%w: the status poll did not answer within %s: %w", ErrBuildTimeout, cfg.MaxBuildWait, err)
 			}
 			return info, err
 		}
@@ -243,6 +243,9 @@ func readPages(ctx context.Context, caller rpc.Caller, cfg Config, opened Opened
 	}
 	for start := 1; start <= limit; {
 		if err := ctx.Err(); err != nil {
+			if res.Count == 0 {
+				return nil, err
+			}
 			res.Partial = true
 			return res, err
 		}
@@ -256,7 +259,7 @@ func readPages(ctx context.Context, caller rpc.Caller, cfg Config, opened Opened
 			// A page call that fails because the context ended keeps the pages
 			// read before it, as the Read contract promises; any other failure
 			// returns no result.
-			if res.Count > 0 && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			if res.Count > 0 && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 				res.Partial = true
 				return res, err
 			}
