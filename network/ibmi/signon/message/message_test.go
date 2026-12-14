@@ -31,9 +31,8 @@ func marshal(t *testing.T, f hostserver.Frame) []byte {
 }
 
 // Golden frames from iSeriesNavigatorReverse
-// docs/10-v5r4-compatibility-and-golden-vectors.md ("Sign-on attribute
-// requests" and "Per-service seed and synthetic authentication layouts"),
-// produced by the JTOpen 4.8 request constructors as a bytecode oracle.
+// JTOpen 21.0.7 SignonExchangeAttributeReq advertises level 10 for 0xE009.
+// The seeded request uses fixed seed bytes for the test.
 func TestExchangeAttributesRequestGolden(t *testing.T) {
 	noSeed := golden(t, `00 00 00 26 00 00 e0 09 00 00 00 00 00 00 00 00
 		00 00 70 03 00 00 00 0a 11 01 00 00 00 01 00 00

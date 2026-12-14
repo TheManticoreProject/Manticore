@@ -30,9 +30,8 @@ func marshal(t *testing.T, f hostserver.Frame) []byte {
 	return b
 }
 
-// Golden frames from iSeriesNavigatorReverse
-// docs/10-v5r4-compatibility-and-golden-vectors.md, produced by the JTOpen
-// 4.8 request constructors as a bytecode oracle.
+// JTOpen 21.0.7 AS400XChgRandSeedDS sets header byte 4 to 0x03.
+// The seed bytes are fixed for the test.
 func TestExchangeSeedsGolden(t *testing.T) {
 	want := golden(t, `00 00 00 1c 03 00 e0 08 00 00 00 00 00 00 00 00
 		00 08 70 01 01 02 03 04 05 06 07 08`)
@@ -41,6 +40,8 @@ func TestExchangeSeedsGolden(t *testing.T) {
 	}
 }
 
+// The remaining frames use the JTOpen 4.8 oracle documented in
+// iSeriesNavigatorReverse docs/10-v5r4-compatibility-and-golden-vectors.md.
 func TestStartServerGolden(t *testing.T) {
 	want := golden(t, `00 00 00 34 02 00 e0 08 00 00 00 00 00 00 00 00
 		00 02 70 02 01 01 00 00 00 0e 11 05 a0 a1 a2 a3

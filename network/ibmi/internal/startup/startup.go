@@ -37,10 +37,11 @@ const (
 	CPAuthToken          uint16 = 0x1115
 )
 
-// Header byte 4 of 0x7001 advertises the client's password capabilities:
-// the JTOpen 4.8 client sends SeedAttributes (SHA-1 capable); current JTOpen
-// sends SeedAttributesLevel4, which also advertises the password level 4
-// algorithm (iSeriesNavigatorReverse docs/04).
+// Header byte 4 of 0x7001 advertises client capabilities. JTOpen 4.8
+// sends 0x01 for SHA-1, and JTOpen 21.0.7 sends 0x03, which its seed
+// exchange also associates with additional authentication factors.
+// Manticore implements password level 4 and profile-token credentials.
+// Additional authentication factors are tracked in issue #1465.
 const (
 	SeedAttributes       byte = 0x01
 	SeedAttributesLevel4 byte = 0x03

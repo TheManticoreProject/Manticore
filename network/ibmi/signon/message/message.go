@@ -4,9 +4,10 @@
 // profile token (0x7007/0xF007, iSeriesNavigatorReverse docs/21) and end
 // server (0x7006).
 //
-// Layouts follow the V5R4 baseline (client CCSID 13488), as recorded in
-// iSeriesNavigatorReverse docs/05-signon-and-authentication.md and the
-// golden request frames in docs/10-v5r4-compatibility-and-golden-vectors.md.
+// The client advertises data-stream level 10 in the attributes exchange.
+// Authentication layouts and client CCSID 13488 follow the V5R4 captures
+// in iSeriesNavigatorReverse docs/05-signon-and-authentication.md and
+// docs/10-v5r4-compatibility-and-golden-vectors.md.
 //
 // Replies carry a 4-byte return code immediately after the header, then
 // LL/CP fields. The decoders read the return code from the first four body
