@@ -2,10 +2,13 @@ package startup
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
+	ibminet "github.com/TheManticoreProject/Manticore/network/ibmi"
 	"github.com/TheManticoreProject/Manticore/network/ibmi/hostserver"
+	"github.com/TheManticoreProject/Manticore/network/ibmi/internal/hosttest"
 )
 
 func TestFramesCarryTheServerID(t *testing.T) {
@@ -59,5 +62,38 @@ func TestParseReplies(t *testing.T) {
 	}
 	if _, err := ParseExchangeSeedsReply(reply([]byte{0, 0, 0, 0, 1})); !errors.Is(err, hostserver.ErrMalformed) {
 		t.Errorf("short seed = %v", err)
+	}
+}
+
+// TestAuthenticateAlwaysSendsLevel4SeedAttributes covers #2111: current JTOpen
+// sets the 0x7001 attribute byte to 0x03 on every seed exchange, including
+// below password level 4, where the V5R4 golden sent 0x01.
+func TestAuthenticateAlwaysSendsLevel4SeedAttributes(t *testing.T) {
+	srv := &hosttest.Server{Profile: "CANARYUSR", Password: "CANARYPW7"}
+	endpoint := ibminet.Endpoint{Service: ibminet.ServiceRemoteCommand, Name: "as-rmtcmd", Host: "ibmi.test", Port: hosttest.RemoteCommandPort, Source: ibminet.EndpointExplicit}
+	conn, err := (&hostserver.Dialer{Dial: srv.Dial}).DialEndpoint(context.Background(), endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred, err := ibminet.NewPasswordCredential("CANARYUSR", []byte("CANARYPW7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cred.Destroy()
+	if _, err := Authenticate(context.Background(), conn, Server{ID: hostserver.ServerIDRemoteCommand, Prefix: "rmtcmd", Stage: "remote command"}, cred, ibminet.PasswordFamilyDES, nil); err != nil {
+		t.Fatal(err)
+	}
+	var sawSeeds bool
+	for _, r := range srv.Requests() {
+		if r.RequestID != RequestExchangeSeeds {
+			continue
+		}
+		sawSeeds = true
+		if r.Attributes != SeedAttributesLevel4 {
+			t.Errorf("0x7001 attributes 0x%02X, want 0x%02X", r.Attributes, SeedAttributesLevel4)
+		}
+	}
+	if !sawSeeds {
+		t.Error("no 0x7001 request recorded by the server")
 	}
 }

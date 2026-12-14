@@ -34,9 +34,10 @@
 //     with a least-privileged *USER profile (no special authorities,
 //     limited capabilities): the latter gets the 0x8001 "limited user"
 //     warning and lists only the profiles it may read. Request layouts follow
-//     the V5R4-era JTOpen 4.8 generation (Sign-on data-stream level 2, client
-//     CCSID 13488). V7R5M0 is also validated live with an administrator
-//     profile (the same sequence plus profile tokens and data queues).
+//     the V5R4-era JTOpen 4.8 generation (client CCSID 13488). The Sign-on
+//     client advertises level 10 and per-service seed exchanges send
+//     attribute 0x03. These values were tested on V5R4M0 and V7R5M0.
+//     V7R5M0 was also tested with profile tokens and data queues.
 //     Releases between them are expected to work but have not been
 //     validated live.
 //   - Password levels: 0/1 (DES substitute) and 2/3 (SHA-1 substitute),
